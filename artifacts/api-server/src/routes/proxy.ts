@@ -75,6 +75,25 @@ router.post("/v1/messages/count_tokens", checkAccessKey, (req: Request, res: Res
   res.json({ input_tokens: estimateAnthropicInputTokens(req.body) });
 });
 
+function shouldUseXApiKey(account: Account, defaultValue: boolean): boolean {
+  if (account.authMode === "x-api-key") return true;
+  if (account.authMode === "bearer") return false;
+  return defaultValue;
+}
+
+function staticModelsResponse(account: Account): { object: "list"; data: Array<Record<string, unknown>> } {
+  const models = account.staticModels?.length ? account.staticModels : [];
+  return {
+    object: "list",
+    data: models.map((id) => ({
+      id,
+      object: "model",
+      created: Math.floor(Date.now() / 1000),
+      owned_by: "custom",
+    })),
+  };
+}
+
 router.use("/v1", checkAccessKey, pickAccount, async (req: Request, res: Response) => {
   const account = res.locals["account"] as Account;
   const accessKey = res.locals["accessKey"] as AccessKey | undefined;
@@ -82,7 +101,12 @@ router.use("/v1", checkAccessKey, pickAccount, async (req: Request, res: Respons
   try {
     const qs = req.url.includes("?") ? "?" + req.url.split("?").slice(1).join("?") : "";
     const targetUrl = `${account.url}/v1${req.path}${qs}`;
-    const useAnthropicAuth = shouldUseAnthropicUpstreamAuth(req.path, req.headers);
+    const useAnthropicAuth = shouldUseXApiKey(account, shouldUseAnthropicUpstreamAuth(req.path, req.headers));
+
+    if (req.method === "GET" && req.path === "/models" && account.modelsMode === "static") {
+      res.json(staticModelsResponse(account));
+      return;
+    }
 
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(req.headers)) {
@@ -103,6 +127,12 @@ router.use("/v1", checkAccessKey, pickAccount, async (req: Request, res: Respons
     }
 
     applyUpstreamAuth(headers, useAnthropicAuth);
+    if (shouldUseAnthropicUpstreamAuth(req.path, req.headers)) {
+      applyAnthropicHeaders(headers);
+    }
+    if (account.userAgent) {
+      headers["user-agent"] = account.userAgent;
+    }
     Object.assign(headers, buildCacheHeaders(headers, accessKey?.cacheSettings));
 
     let body: string | undefined;

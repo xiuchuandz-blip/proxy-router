@@ -4,11 +4,17 @@ import { loadSnapshot, saveSnapshot, type Snapshot } from "./persistence";
 
 export type CacheMode = "none" | "system-only" | "system+rolling";
 export type CacheTTL = "5m" | "1h";
+export type AccountAuthMode = "auto" | "bearer" | "x-api-key";
+export type AccountModelsMode = "upstream" | "static";
 
 export interface Account {
   url: string;
   key: string;
   label: string;
+  authMode?: AccountAuthMode;
+  userAgent?: string;
+  modelsMode?: AccountModelsMode;
+  staticModels?: string[];
 }
 
 export interface Settings {
@@ -60,6 +66,28 @@ function loadAccountsFromEnv(): Account[] {
   return [];
 }
 
+function normalizeAccount(a: Partial<Account>): Account {
+  const validAuthModes: AccountAuthMode[] = ["auto", "bearer", "x-api-key"];
+  const validModelsModes: AccountModelsMode[] = ["upstream", "static"];
+  const authMode = validAuthModes.includes(a.authMode as AccountAuthMode) ? a.authMode as AccountAuthMode : undefined;
+  const modelsMode = validModelsModes.includes(a.modelsMode as AccountModelsMode)
+    ? a.modelsMode as AccountModelsMode
+    : undefined;
+  const userAgent = typeof a.userAgent === "string" && a.userAgent.trim() ? a.userAgent.trim() : undefined;
+  const staticModels = Array.isArray(a.staticModels)
+    ? Array.from(new Set(a.staticModels.map(String).map((m) => m.trim()).filter(Boolean)))
+    : undefined;
+  return {
+    url: String(a.url ?? "").replace(/\/$/, ""),
+    key: String(a.key ?? ""),
+    label: String(a.label ?? a.url ?? ""),
+    ...(authMode ? { authMode } : {}),
+    ...(userAgent ? { userAgent } : {}),
+    ...(modelsMode ? { modelsMode } : {}),
+    ...(staticModels && staticModels.length > 0 ? { staticModels } : {}),
+  };
+}
+
 function loadSettingsFromEnv(): Settings {
   const rawMode = process.env["CACHE_MODE"] ?? "none";
   const rawTTL = process.env["CACHE_TTL"] ?? "5m";
@@ -81,11 +109,7 @@ let statsMap = new Map<string, AccountStats>();
 // ---- Boot: load disk snapshot if present, else fall back to env ----
 
 function applySnapshot(snap: Snapshot): void {
-  accounts = (snap.accounts as Account[]).map((a) => ({
-    url: String(a.url ?? "").replace(/\/$/, ""),
-    key: String(a.key ?? ""),
-    label: String(a.label ?? a.url ?? ""),
-  }));
+  accounts = (snap.accounts as Account[]).map(normalizeAccount);
   accessKeys = (snap.accessKeys as AccessKey[]).map((k) => ({
     id: String(k.id ?? randomUUID()),
     name: String(k.name ?? "未命名"),
@@ -131,11 +155,11 @@ persist();
 // ---------- Accounts ----------
 
 export function getAccounts(): Account[] {
-  return accounts.map((a) => ({ ...a }));
+  return accounts.map((a) => ({ ...a, staticModels: a.staticModels ? [...a.staticModels] : undefined }));
 }
 
 export function addAccount(a: Account): void {
-  accounts.push({ ...a, url: a.url.replace(/\/$/, "") });
+  accounts.push(normalizeAccount(a));
   persist();
 }
 
@@ -163,7 +187,7 @@ export function updateAccount(idx: number, patch: Partial<Account>): boolean {
       }
     }
   }
-  accounts[idx] = { ...acc, ...patch, url: newUrl };
+  accounts[idx] = normalizeAccount({ ...acc, ...patch, url: newUrl });
   persist();
   return true;
 }
@@ -346,11 +370,7 @@ export function importAll(payload: unknown, opts: ImportOptions = {}): ImportRes
   if (data.version !== 1) throw new Error(`不支持的版本：${String(data.version)}`);
 
   const incomingAccounts: Account[] = Array.isArray(data.accounts)
-    ? data.accounts.map((a) => ({
-        url: String(a.url ?? "").replace(/\/$/, ""),
-        key: String(a.key ?? ""),
-        label: String(a.label ?? a.url ?? ""),
-      })).filter((a) => a.url && a.key)
+    ? data.accounts.map(normalizeAccount).filter((a) => a.url && a.key)
     : [];
 
   const incomingKeys: AccessKey[] = Array.isArray(data.accessKeys)

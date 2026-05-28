@@ -15,6 +15,10 @@ router.get("/accounts", (_req, res) => {
     url: a.url,
     label: a.label,
     keyHint: a.key.length > 4 ? `****${a.key.slice(-4)}` : "****",
+    authMode: a.authMode ?? "auto",
+    userAgent: a.userAgent ?? "",
+    modelsMode: a.modelsMode ?? "upstream",
+    staticModels: a.staticModels ?? [],
   }));
   res.json(accounts);
 });

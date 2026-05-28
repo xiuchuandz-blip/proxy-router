@@ -29,6 +29,10 @@ export interface AccountRow {
   url: string;
   label: string;
   keyHint: string;
+  authMode?: "auto" | "bearer" | "x-api-key";
+  userAgent?: string;
+  modelsMode?: "upstream" | "static";
+  staticModels?: string[];
 }
 
 export interface Settings {
@@ -57,8 +61,34 @@ export function useAccounts() {
 export function useAddAccount() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: { url: string; key: string; label: string }) =>
+    mutationFn: (data: {
+      url: string;
+      key: string;
+      label: string;
+      authMode?: AccountRow["authMode"];
+      userAgent?: string;
+      modelsMode?: AccountRow["modelsMode"];
+      staticModels?: string[];
+    }) =>
       apiFetch("/accounts", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["accounts"] }); },
+  });
+}
+
+export function useUpdateAccount() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ index, ...patch }: {
+      index: number;
+      url?: string;
+      key?: string;
+      label?: string;
+      authMode?: AccountRow["authMode"];
+      userAgent?: string;
+      modelsMode?: AccountRow["modelsMode"];
+      staticModels?: string[];
+    }) =>
+      apiFetch(`/accounts/${index}`, { method: "PATCH", body: JSON.stringify(patch) }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ["accounts"] }); },
   });
 }

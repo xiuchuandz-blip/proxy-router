@@ -1,23 +1,40 @@
 import { useState } from "react";
 import { Plus, Trash2, Pin, PinOff, Server, Key, Tag, X } from "lucide-react";
 import {
-  useAccounts, useAddAccount, useRemoveAccount, useSettings, useUpdateSettings,
+  useAccounts, useAddAccount, useRemoveAccount, useSettings, useUpdateSettings, useUpdateAccount,
   type AccountRow,
 } from "@/hooks/useAdmin";
+
+function parseModels(value: string): string[] {
+  return Array.from(new Set(value.split(/[\n,]/).map((m) => m.trim()).filter(Boolean)));
+}
 
 function AddAccountForm({ onClose }: { onClose: () => void }) {
   const [url, setUrl] = useState("");
   const [key, setKey] = useState("");
   const [label, setLabel] = useState("");
+  const [authMode, setAuthMode] = useState<AccountRow["authMode"]>("auto");
+  const [userAgent, setUserAgent] = useState("");
+  const [modelsMode, setModelsMode] = useState<AccountRow["modelsMode"]>("upstream");
+  const [staticModels, setStaticModels] = useState("");
   const add = useAddAccount();
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     add.mutate(
-      { url: url.trim(), key: key.trim(), label: label.trim() || url.trim() },
+      {
+        url: url.trim(),
+        key: key.trim(),
+        label: label.trim() || url.trim(),
+        authMode,
+        userAgent: userAgent.trim(),
+        modelsMode,
+        staticModels: parseModels(staticModels),
+      },
       {
         onSuccess: () => {
-          setUrl(""); setKey(""); setLabel("");
+          setUrl(""); setKey(""); setLabel(""); setUserAgent(""); setStaticModels("");
+          setAuthMode("auto"); setModelsMode("upstream");
           onClose();
         },
       },
@@ -82,6 +99,56 @@ function AddAccountForm({ onClose }: { onClose: () => void }) {
         />
       </div>
 
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <label className="text-xs font-medium text-slate-600">
+          <span className="block mb-1">认证方式</span>
+          <select
+            value={authMode}
+            onChange={(e) => setAuthMode(e.target.value as AccountRow["authMode"])}
+            className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          >
+            <option value="auto">自动</option>
+            <option value="bearer">Authorization Bearer</option>
+            <option value="x-api-key">x-api-key</option>
+          </select>
+        </label>
+        <label className="text-xs font-medium text-slate-600">
+          <span className="block mb-1">模型列表</span>
+          <select
+            value={modelsMode}
+            onChange={(e) => setModelsMode(e.target.value as AccountRow["modelsMode"])}
+            className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          >
+            <option value="upstream">请求上游 /v1/models</option>
+            <option value="static">使用手动模型列表</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="space-y-1.5">
+        <label className="text-xs font-medium text-slate-600">User-Agent 覆写</label>
+        <input
+          type="text"
+          placeholder="留空则透传客户端 UA"
+          value={userAgent}
+          onChange={(e) => setUserAgent(e.target.value)}
+          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+        />
+      </div>
+
+      {modelsMode === "static" && (
+        <div className="space-y-1.5">
+          <label className="text-xs font-medium text-slate-600">手动模型 ID（逗号或换行分隔）</label>
+          <textarea
+            value={staticModels}
+            onChange={(e) => setStaticModels(e.target.value)}
+            placeholder="anthropic/claude-opus-4-6"
+            rows={3}
+            className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+          />
+        </div>
+      )}
+
       {add.isError && (
         <div className="bg-red-50 border border-red-200 rounded-lg px-3 py-2 text-xs text-red-700">
           {(add.error as Error).message}
@@ -112,7 +179,13 @@ function AccountCard({ account }: { account: AccountRow }) {
   const remove = useRemoveAccount();
   const { data: settings } = useSettings();
   const update = useUpdateSettings();
+  const updateAccount = useUpdateAccount();
   const [confirming, setConfirming] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [authMode, setAuthMode] = useState<AccountRow["authMode"]>(account.authMode ?? "auto");
+  const [modelsMode, setModelsMode] = useState<AccountRow["modelsMode"]>(account.modelsMode ?? "upstream");
+  const [userAgent, setUserAgent] = useState(account.userAgent ?? "");
+  const [staticModels, setStaticModels] = useState((account.staticModels ?? []).join("\n"));
 
   const isPinned = settings?.routingStrategy === account.url;
 
@@ -120,6 +193,19 @@ function AccountCard({ account }: { account: AccountRow }) {
     update.mutate({
       routingStrategy: isPinned ? "round-robin" : account.url,
     });
+  }
+
+  function saveCompat() {
+    updateAccount.mutate(
+      {
+        index: account.index,
+        authMode,
+        modelsMode,
+        userAgent: userAgent.trim(),
+        staticModels: parseModels(staticModels),
+      },
+      { onSuccess: () => setEditing(false) },
+    );
   }
 
   return (
@@ -151,6 +237,10 @@ function AccountCard({ account }: { account: AccountRow }) {
           <div className="text-xs text-slate-400 mt-0.5 font-mono">
             Key: {account.keyHint}
           </div>
+          <div className="text-xs text-slate-400 mt-0.5">
+            Auth: {account.authMode ?? "auto"} · Models: {account.modelsMode ?? "upstream"}
+            {account.userAgent ? " · UA override" : ""}
+          </div>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
@@ -165,6 +255,20 @@ function AccountCard({ account }: { account: AccountRow }) {
           >
             {isPinned ? <Pin className="w-4 h-4" /> : <PinOff className="w-4 h-4" />}
           </button>
+          {!confirming && (
+            <button
+              onClick={() => {
+                setAuthMode(account.authMode ?? "auto");
+                setModelsMode(account.modelsMode ?? "upstream");
+                setUserAgent(account.userAgent ?? "");
+                setStaticModels((account.staticModels ?? []).join("\n"));
+                setEditing((v) => !v);
+              }}
+              className="px-2.5 py-1 text-xs text-slate-600 hover:text-indigo-600 hover:bg-indigo-50 rounded-md"
+            >
+              兼容
+            </button>
+          )}
           {!confirming ? (
             <button
               onClick={() => setConfirming(true)}
@@ -191,6 +295,70 @@ function AccountCard({ account }: { account: AccountRow }) {
           )}
         </div>
       </div>
+      {editing && (
+        <div className="mt-4 pt-4 border-t border-slate-100 space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="text-xs font-medium text-slate-600">
+              <span className="block mb-1">认证方式</span>
+              <select
+                value={authMode}
+                onChange={(e) => setAuthMode(e.target.value as AccountRow["authMode"])}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="auto">自动</option>
+                <option value="bearer">Authorization Bearer</option>
+                <option value="x-api-key">x-api-key</option>
+              </select>
+            </label>
+            <label className="text-xs font-medium text-slate-600">
+              <span className="block mb-1">模型列表</span>
+              <select
+                value={modelsMode}
+                onChange={(e) => setModelsMode(e.target.value as AccountRow["modelsMode"])}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="upstream">请求上游 /v1/models</option>
+                <option value="static">使用手动模型列表</option>
+              </select>
+            </label>
+          </div>
+          <label className="block text-xs font-medium text-slate-600">
+            <span className="block mb-1">User-Agent 覆写</span>
+            <input
+              type="text"
+              value={userAgent}
+              onChange={(e) => setUserAgent(e.target.value)}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+            />
+          </label>
+          {modelsMode === "static" && (
+            <label className="block text-xs font-medium text-slate-600">
+              <span className="block mb-1">手动模型 ID（逗号或换行分隔）</span>
+              <textarea
+                value={staticModels}
+                onChange={(e) => setStaticModels(e.target.value)}
+                rows={3}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+              />
+            </label>
+          )}
+          <div className="flex gap-2">
+            <button
+              onClick={saveCompat}
+              disabled={updateAccount.isPending}
+              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium rounded-md disabled:opacity-50"
+            >
+              保存兼容配置
+            </button>
+            <button
+              onClick={() => setEditing(false)}
+              className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-600 text-xs font-medium rounded-md"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
