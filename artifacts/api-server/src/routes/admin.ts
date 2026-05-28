@@ -26,12 +26,20 @@ router.get("/accounts", (_req, res) => {
 });
 
 router.post("/accounts", (req, res) => {
-  const { url, key, label } = req.body as Partial<Account>;
-  if (!url || !key) {
+  const body = req.body as Partial<Account>;
+  if (!body.url || !body.key) {
     res.status(400).json({ error: "url and key are required" });
     return;
   }
-  addAccount({ url, key, label: label || url });
+  addAccount({
+    url: body.url,
+    key: body.key,
+    label: body.label || body.url,
+    authMode: body.authMode,
+    userAgent: body.userAgent,
+    modelsMode: body.modelsMode,
+    staticModels: body.staticModels,
+  });
   res.json({ ok: true });
 });
 
