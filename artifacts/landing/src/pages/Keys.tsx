@@ -71,7 +71,7 @@ function UpstreamPicker({
               const checked = selected?.includes(a.url) ?? false;
               return (
                 <label
-                  key={a.url}
+                  key={`${a.index}-${a.url}`}
                   className="flex items-center gap-2 px-2 py-1.5 hover:bg-white rounded-md cursor-pointer"
                 >
                   <input
