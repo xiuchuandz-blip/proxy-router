@@ -62,16 +62,19 @@ function UpstreamPicker({
         </label>
       </div>
 
-      {!allMode && (
+      {!allMode && (() => {
+        const uniqueUrls = Array.from(new Map(accounts.map((a) => [a.url, a])).values());
+        return (
         <div className="border border-slate-200 rounded-lg p-2 max-h-48 overflow-y-auto bg-slate-50">
-          {accounts.length === 0 ? (
+          {uniqueUrls.length === 0 ? (
             <p className="text-xs text-slate-400 px-2 py-3 text-center">还没有上游账号，请先到「账号」页添加</p>
           ) : (
-            accounts.map((a) => {
+            uniqueUrls.map((a) => {
+              const count = accounts.filter((x) => x.url === a.url).length;
               const checked = selected?.includes(a.url) ?? false;
               return (
                 <label
-                  key={`${a.index}-${a.url}`}
+                  key={a.url}
                   className="flex items-center gap-2 px-2 py-1.5 hover:bg-white rounded-md cursor-pointer"
                 >
                   <input
@@ -84,14 +87,17 @@ function UpstreamPicker({
                     className="w-3.5 h-3.5 text-indigo-600 rounded"
                   />
                   <Server className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="text-xs font-medium text-slate-700 truncate">{a.label}</span>
+                  <span className="text-xs font-medium text-slate-700 truncate">
+                    {a.label}{count > 1 ? ` (${count} 个账号)` : ""}
+                  </span>
                   <span className="text-xs text-slate-400 truncate font-mono ml-auto">{a.url}</span>
                 </label>
               );
             })
           )}
         </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

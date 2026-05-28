@@ -1,18 +1,29 @@
 import { logger } from "./logger";
-import { getAccounts } from "./state";
+import { getAccounts, type Account } from "./state";
 
 const INTERVAL_MS = 3 * 60 * 1000;
 
-async function pingAccount(url: string, key: string): Promise<void> {
-  const target = `${url}/v1/models`;
+async function pingAccount(account: Account): Promise<void> {
+  if (account.modelsMode === "static") {
+    logger.info({ url: account.url }, "Keepalive skipped for static-models account");
+    return;
+  }
+  const target = `${account.url}/v1/models`;
+  const headers: Record<string, string> = {};
+  if (account.authMode === "x-api-key") {
+    headers["x-api-key"] = account.key;
+  } else {
+    headers["authorization"] = `Bearer ${account.key}`;
+  }
+  if (account.userAgent) headers["user-agent"] = account.userAgent;
   try {
     const res = await fetch(target, {
-      headers: { authorization: `Bearer ${key}` },
+      headers,
       signal: AbortSignal.timeout(15_000),
     });
-    logger.info({ url, status: res.status }, "Keepalive ping OK");
+    logger.info({ url: account.url, status: res.status }, "Keepalive ping OK");
   } catch (err) {
-    logger.warn({ url, err }, "Keepalive ping failed");
+    logger.warn({ url: account.url, err }, "Keepalive ping failed");
   }
 }
 
@@ -31,8 +42,8 @@ export function startKeepalive(): void {
   logger.info({ count: accounts.length, intervalMs: INTERVAL_MS }, "Keepalive started");
 
   setInterval(() => {
-    for (const { url, key } of getAccounts()) {
-      void pingAccount(url, key);
+    for (const account of getAccounts()) {
+      void pingAccount(account);
     }
   }, INTERVAL_MS);
 }

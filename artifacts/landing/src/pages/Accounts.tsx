@@ -5,19 +5,36 @@ import {
   type AccountRow,
 } from "@/hooks/useAdmin";
 
+function parseModels(raw: string): string[] {
+  return raw.split(/[,\n]/).map((s) => s.trim()).filter(Boolean);
+}
+
 function AddAccountForm({ onClose }: { onClose: () => void }) {
   const [url, setUrl] = useState("");
   const [key, setKey] = useState("");
   const [label, setLabel] = useState("");
+  const [authMode, setAuthMode] = useState<AccountRow["authMode"]>("auto");
+  const [userAgent, setUserAgent] = useState("");
+  const [modelsMode, setModelsMode] = useState<AccountRow["modelsMode"]>("upstream");
+  const [staticModels, setStaticModels] = useState("");
   const add = useAddAccount();
 
   function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     add.mutate(
-      { url: url.trim(), key: key.trim(), label: label.trim() || url.trim() },
+      {
+        url: url.trim(),
+        key: key.trim(),
+        label: label.trim() || url.trim(),
+        authMode,
+        userAgent: userAgent.trim(),
+        modelsMode,
+        staticModels: parseModels(staticModels),
+      },
       {
         onSuccess: () => {
-          setUrl(""); setKey(""); setLabel("");
+          setUrl(""); setKey(""); setLabel(""); setUserAgent(""); setStaticModels("");
+          setAuthMode("auto"); setModelsMode("upstream");
           onClose();
         },
       },
@@ -81,6 +98,56 @@ function AddAccountForm({ onClose }: { onClose: () => void }) {
           className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-transparent placeholder:text-slate-400 font-mono"
         />
       </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <label className="text-xs font-medium text-slate-600">
+          <span className="block mb-1">认证方式</span>
+          <select
+            value={authMode}
+            onChange={(e) => setAuthMode(e.target.value as AccountRow["authMode"])}
+            className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          >
+            <option value="auto">自动</option>
+            <option value="bearer">Authorization Bearer</option>
+            <option value="x-api-key">x-api-key</option>
+          </select>
+        </label>
+        <label className="text-xs font-medium text-slate-600">
+          <span className="block mb-1">模型列表</span>
+          <select
+            value={modelsMode}
+            onChange={(e) => setModelsMode(e.target.value as AccountRow["modelsMode"])}
+            className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+          >
+            <option value="upstream">请求上游 /v1/models</option>
+            <option value="static">使用手动模型列表</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="space-y-1.5">
+        <label className="text-xs font-medium text-slate-600">User-Agent 覆写</label>
+        <input
+          type="text"
+          placeholder="留空则透传客户端 UA"
+          value={userAgent}
+          onChange={(e) => setUserAgent(e.target.value)}
+          className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+        />
+      </div>
+
+      {modelsMode === "static" && (
+        <div className="space-y-1.5">
+          <label className="text-xs font-medium text-slate-600">手动模型 ID（逗号或换行分隔）</label>
+          <textarea
+            value={staticModels}
+            onChange={(e) => setStaticModels(e.target.value)}
+            placeholder="claude-sonnet-4-20250514"
+            rows={3}
+            className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500 font-mono"
+          />
+        </div>
+      )}
 
       {add.isError && (
         <div className="bg-red-50 border border-red-200 rounded-lg px-3 py-2 text-xs text-red-700">
@@ -150,6 +217,12 @@ function AccountCard({ account }: { account: AccountRow }) {
           </div>
           <div className="text-xs text-slate-400 mt-0.5 font-mono">
             Key: {account.keyHint}
+          </div>
+          <div className="text-xs text-slate-400 mt-0.5">
+            Auth: {account.authMode} · Models: {account.modelsMode}
+            {account.modelsMode === "static" && account.staticModels.length > 0 && (
+              <span className="ml-1 text-slate-500">({account.staticModels.join(", ")})</span>
+            )}
           </div>
         </div>
 

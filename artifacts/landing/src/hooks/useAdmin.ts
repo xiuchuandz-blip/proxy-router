@@ -29,6 +29,10 @@ export interface AccountRow {
   url: string;
   label: string;
   keyHint: string;
+  authMode: "auto" | "bearer" | "x-api-key";
+  userAgent: string;
+  modelsMode: "upstream" | "static";
+  staticModels: string[];
 }
 
 export interface Settings {
@@ -57,7 +61,7 @@ export function useAccounts() {
 export function useAddAccount() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: { url: string; key: string; label: string }) =>
+    mutationFn: (data: { url: string; key: string; label: string; authMode?: string; userAgent?: string; modelsMode?: string; staticModels?: string[] }) =>
       apiFetch("/accounts", { method: "POST", body: JSON.stringify(data) }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ["accounts"] }); },
   });
