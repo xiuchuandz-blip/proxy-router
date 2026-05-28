@@ -29,6 +29,13 @@ function CopyButton({ value }: { value: string }) {
   );
 }
 
+function resolvedSelectedIds(accounts: AccountRow[], selected: string[] | null | undefined): string[] {
+  const cur = selected ?? [];
+  return accounts
+    .filter((a) => cur.includes(a.id) || cur.includes(a.url))
+    .map((a) => a.id);
+}
+
 function UpstreamPicker({
   accounts,
   selected,
@@ -39,6 +46,10 @@ function UpstreamPicker({
   onChange: (next: string[] | null) => void;
 }) {
   const allMode = selected === null;
+  function selectedIds(): string[] {
+    return resolvedSelectedIds(accounts, selected);
+  }
+
   return (
     <div className="space-y-2">
       <div className="flex items-center gap-2">
@@ -62,42 +73,36 @@ function UpstreamPicker({
         </label>
       </div>
 
-      {!allMode && (() => {
-        const uniqueUrls = Array.from(new Map(accounts.map((a) => [a.url, a])).values());
-        return (
+      {!allMode && (
         <div className="border border-slate-200 rounded-lg p-2 max-h-48 overflow-y-auto bg-slate-50">
-          {uniqueUrls.length === 0 ? (
+          {accounts.length === 0 ? (
             <p className="text-xs text-slate-400 px-2 py-3 text-center">还没有上游账号，请先到「账号」页添加</p>
           ) : (
-            uniqueUrls.map((a) => {
-              const count = accounts.filter((x) => x.url === a.url).length;
-              const checked = selected?.includes(a.url) ?? false;
+            accounts.map((a) => {
+              const checked = selected?.includes(a.id) || selected?.includes(a.url) || false;
               return (
                 <label
-                  key={a.url}
+                  key={a.id}
                   className="flex items-center gap-2 px-2 py-1.5 hover:bg-white rounded-md cursor-pointer"
                 >
                   <input
                     type="checkbox"
                     checked={checked}
                     onChange={(e) => {
-                      const cur = selected ?? [];
-                      onChange(e.target.checked ? [...cur, a.url] : cur.filter((u) => u !== a.url));
+                      const cur = selectedIds();
+                      onChange(e.target.checked ? Array.from(new Set([...cur, a.id])) : cur.filter((u) => u !== a.id));
                     }}
                     className="w-3.5 h-3.5 text-indigo-600 rounded"
                   />
                   <Server className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <span className="text-xs font-medium text-slate-700 truncate">
-                    {a.label}{count > 1 ? ` (${count} 个账号)` : ""}
-                  </span>
-                  <span className="text-xs text-slate-400 truncate font-mono ml-auto">{a.url}</span>
+                  <span className="text-xs font-medium text-slate-700 truncate">{a.label}</span>
+                  <span className="text-xs text-slate-400 truncate font-mono ml-auto">{a.keyHint} · {a.url}</span>
                 </label>
               );
             })
           )}
         </div>
-        );
-      })()}
+      )}
     </div>
   );
 }
@@ -193,10 +198,13 @@ function KeyCard({ k, accounts }: { k: AccessKeyRow; accounts: AccountRow[] }) {
   const [nameDraft, setNameDraft] = useState(k.name);
 
   const allCount = accounts.length;
+  const allowedCount = k.allowedUpstreams === null
+    ? allCount
+    : resolvedSelectedIds(accounts, k.allowedUpstreams).length;
   const allowedLabel =
     k.allowedUpstreams === null
       ? `全部 ${allCount} 个上游`
-      : `${k.allowedUpstreams.length} 个指定上游`;
+      : `${allowedCount} 个指定上游`;
 
   const draftEmpty = Array.isArray(draft) && draft.length === 0;
 

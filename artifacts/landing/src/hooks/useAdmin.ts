@@ -26,6 +26,7 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
 export interface AccountRow {
   index: number;
+  id: string;
   url: string;
   label: string;
   keyHint: string;

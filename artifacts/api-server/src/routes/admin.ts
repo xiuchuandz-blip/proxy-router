@@ -12,6 +12,7 @@ const router = Router();
 router.get("/accounts", (_req, res) => {
   const accounts = getAccounts().map((a, i) => ({
     index: i,
+    id: a.id,
     url: a.url,
     label: a.label,
     keyHint: a.key.length > 4 ? `****${a.key.slice(-4)}` : "****",

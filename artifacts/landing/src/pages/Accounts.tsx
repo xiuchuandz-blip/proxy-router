@@ -181,11 +181,11 @@ function AccountCard({ account }: { account: AccountRow }) {
   const update = useUpdateSettings();
   const [confirming, setConfirming] = useState(false);
 
-  const isPinned = settings?.routingStrategy === account.url;
+  const isPinned = settings?.routingStrategy === account.id || settings?.routingStrategy === account.url;
 
   function togglePin() {
     update.mutate({
-      routingStrategy: isPinned ? "round-robin" : account.url,
+      routingStrategy: isPinned ? "round-robin" : account.id,
     });
   }
 
@@ -275,7 +275,7 @@ export default function Accounts() {
 
   const strategy = settings?.routingStrategy ?? "round-robin";
   const isRoundRobin = strategy === "round-robin";
-  const pinnedAcc = accounts.find((a) => a.url === strategy);
+  const pinnedAcc = accounts.find((a) => a.id === strategy || a.url === strategy);
 
   return (
     <div className="space-y-4">
@@ -316,7 +316,7 @@ export default function Accounts() {
 
       <div className="space-y-2.5">
         {accounts.map((acc) => (
-          <AccountCard key={`${acc.index}-${acc.url}`} account={acc} />
+          <AccountCard key={acc.id} account={acc} />
         ))}
       </div>
     </div>

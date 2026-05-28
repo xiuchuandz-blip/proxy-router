@@ -8,6 +8,7 @@ export type AccountAuthMode = "auto" | "bearer" | "x-api-key";
 export type AccountModelsMode = "upstream" | "static";
 
 export interface Account {
+  id: string;
   url: string;
   key: string;
   label: string;
@@ -36,7 +37,7 @@ export interface AccessKey {
   id: string;
   name: string;
   key: string;
-  /** List of account URLs this key may use. null = all accounts. */
+  /** List of account ids this key may use. Legacy URL entries are still accepted. null = all accounts. */
   allowedUpstreams: string[] | null;
   createdAt: number;
 }
@@ -53,6 +54,7 @@ function normalizeAccount(a: Partial<Account>): Account {
     ? Array.from(new Set(a.staticModels.map(String).map((m) => m.trim()).filter(Boolean)))
     : undefined;
   return {
+    id: String(a.id ?? randomUUID()),
     url: String(a.url ?? "").replace(/\/$/, ""),
     key: String(a.key ?? ""),
     label: String(a.label ?? a.url ?? ""),
@@ -70,6 +72,7 @@ function loadAccountsFromEnv(): Account[] {
     const urlList = urls.split(",").map((s) => s.trim()).filter(Boolean);
     const keyList = keys ? keys.split(",").map((s) => s.trim()) : [];
     return urlList.map((url, i) => ({
+      id: randomUUID(),
       url: url.replace(/\/$/, ""),
       key: keyList[i] ?? "",
       label: `Account ${i + 1}`,
@@ -77,7 +80,7 @@ function loadAccountsFromEnv(): Account[] {
   }
   const url = process.env["UPSTREAM_URL"]?.replace(/\/$/, "");
   const key = process.env["UPSTREAM_KEY"];
-  if (url && key) return [{ url, key, label: "Default" }];
+  if (url && key) return [{ id: randomUUID(), url, key, label: "Default" }];
   return [];
 }
 
@@ -150,7 +153,7 @@ export function getAccounts(): Account[] {
   return accounts.map((a) => ({ ...a, staticModels: a.staticModels ? [...a.staticModels] : undefined }));
 }
 
-export function addAccount(a: Account): void {
+export function addAccount(a: Partial<Account> & Pick<Account, "url" | "key">): void {
   accounts.push(normalizeAccount(a));
   persist();
 }
@@ -161,7 +164,7 @@ export function removeAccount(idx: number): boolean {
   accounts.splice(idx, 1);
   for (const k of accessKeys) {
     if (k.allowedUpstreams) {
-      k.allowedUpstreams = k.allowedUpstreams.filter((u) => u !== removed.url);
+      k.allowedUpstreams = k.allowedUpstreams.filter((u) => u !== removed.id && u !== removed.url);
     }
   }
   persist();
@@ -188,13 +191,13 @@ export function updateAccount(idx: number, patch: Partial<Account>): boolean {
 export function getNextAccount(allowedUrls?: string[] | null): Account | null {
   let pool = accounts;
   if (Array.isArray(allowedUrls)) {
-    pool = accounts.filter((a) => allowedUrls.includes(a.url));
+    pool = accounts.filter((a) => allowedUrls.includes(a.id) || allowedUrls.includes(a.url));
   }
   if (pool.length === 0) return null;
 
   const strategy = settings.routingStrategy;
   if (strategy !== "round-robin") {
-    const pinned = pool.find((a) => a.url === strategy);
+    const pinned = pool.find((a) => a.id === strategy || a.url === strategy);
     if (pinned) return pinned;
   }
 
@@ -299,7 +302,7 @@ function persistStatsSoon(): void {
 export function getStats(): Record<string, AccountStats & { label: string }> {
   const result: Record<string, AccountStats & { label: string }> = {};
   for (const acc of accounts) {
-    result[acc.url] = { ...(statsMap.get(acc.url) ?? emptyStats()), label: acc.label };
+    result[acc.id] = { ...(statsMap.get(acc.id) ?? statsMap.get(acc.url) ?? emptyStats()), label: acc.label };
   }
   return result;
 }
@@ -369,7 +372,7 @@ export function importAll(payload: unknown, opts: ImportOptions = {}): ImportRes
 
   if (opts.merge) {
     for (const a of incomingAccounts) {
-      if (!accounts.some((x) => x.url === a.url)) {
+      if (!accounts.some((x) => x.id === a.id || (x.url === a.url && x.key === a.key))) {
         accounts.push(a);
         added.accounts++;
       }

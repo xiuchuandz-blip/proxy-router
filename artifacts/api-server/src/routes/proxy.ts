@@ -14,8 +14,10 @@ function checkAccessKey(req: Request, res: Response, next: NextFunction) {
   const auth = req.headers["authorization"] ?? "";
   const token = (Array.isArray(auth) ? auth[0] ?? "" : auth);
   const value = token.startsWith("Bearer ") ? token.slice(7).trim() : token.trim();
+  const apiKey = req.headers["x-api-key"];
+  const apiKeyValue = (Array.isArray(apiKey) ? apiKey[0] ?? "" : apiKey ?? "").trim();
 
-  const matched = findAccessKey(value);
+  const matched = findAccessKey(value) ?? findAccessKey(apiKeyValue);
   if (!matched) {
     res.status(401).json({ error: "Unauthorized: invalid or missing API key" });
     return;
@@ -44,6 +46,8 @@ const HOP_BY_HOP = new Set([
   "te", "trailers", "transfer-encoding", "upgrade", "host", "expect",
 ]);
 
+const CLIENT_AUTH_HEADERS = new Set(["authorization", "x-api-key"]);
+
 const REVEALING_HEADERS = new Set([
   "openai-organization", "openai-processing-ms", "openai-version", "openai-model",
   "anthropic-ratelimit-input-tokens-limit", "anthropic-ratelimit-input-tokens-remaining",
@@ -56,6 +60,26 @@ const REVEALING_HEADERS = new Set([
   "x-request-id", "x-envoy-upstream-service-time", "x-robots-tag", "replit-cluster",
 ]);
 
+function staticModelsResponse(account: Account): { object: "list"; data: Array<Record<string, unknown>> } {
+  const models = account.staticModels?.length ? account.staticModels : [];
+  return {
+    object: "list",
+    data: models.map((id) => ({
+      id,
+      object: "model",
+      created: Math.floor(Date.now() / 1000),
+      owned_by: "custom",
+    })),
+  };
+}
+
+function useXApiKeyAuth(account: Account, req: Request): boolean {
+  if (account.authMode === "x-api-key") return true;
+  if (account.authMode === "bearer") return false;
+  const path = req.path.replace(/\/+$/, "");
+  return path === "/messages" || path === "/messages/count_tokens";
+}
+
 router.use("/v1", checkAccessKey, pickAccount, async (req: Request, res: Response) => {
   const account = res.locals["account"] as Account;
 
@@ -63,13 +87,26 @@ router.use("/v1", checkAccessKey, pickAccount, async (req: Request, res: Respons
     const qs = req.url.includes("?") ? "?" + req.url.split("?").slice(1).join("?") : "";
     const targetUrl = `${account.url}/v1${req.path}${qs}`;
 
+    const normalizedPath = req.path.replace(/\/+$/, "") || "/";
+    if (req.method === "GET" && normalizedPath === "/models" && account.modelsMode === "static") {
+      res.json(staticModelsResponse(account));
+      return;
+    }
+
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(req.headers)) {
-      if (!HOP_BY_HOP.has(k.toLowerCase())) {
+      const lower = k.toLowerCase();
+      if (!HOP_BY_HOP.has(lower) && !CLIENT_AUTH_HEADERS.has(lower)) {
         headers[k] = Array.isArray(v) ? v.join(", ") : (v ?? "");
       }
     }
-    headers["authorization"] = `Bearer ${account.key}`;
+    if (useXApiKeyAuth(account, req)) {
+      headers["x-api-key"] = account.key;
+      if (!headers["anthropic-version"]) headers["anthropic-version"] = "2023-06-01";
+    } else {
+      headers["authorization"] = `Bearer ${account.key}`;
+    }
+    if (account.userAgent) headers["user-agent"] = account.userAgent;
     Object.assign(headers, buildCacheHeaders(headers));
 
     let body: string | undefined;
@@ -101,7 +138,7 @@ router.use("/v1", checkAccessKey, pickAccount, async (req: Request, res: Respons
     res.setHeader("server", "nginx");
 
     if (upstreamRes.body) {
-      const interceptor = createStatsInterceptor(account.url, isStreaming);
+      const interceptor = createStatsInterceptor(account.id, isStreaming);
       Readable.fromWeb(upstreamRes.body as import("stream/web").ReadableStream<Uint8Array>)
         .pipe(interceptor)
         .pipe(res);
