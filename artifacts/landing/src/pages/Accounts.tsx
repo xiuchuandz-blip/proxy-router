@@ -2,11 +2,21 @@ import { useState } from "react";
 import { Plus, Trash2, Pin, PinOff, Server, Key, Tag, X } from "lucide-react";
 import {
   useAccounts, useAddAccount, useRemoveAccount, useSettings, useUpdateSettings, useUpdateAccount,
+  useResetAccountHealth,
   type AccountRow,
 } from "@/hooks/useAdmin";
 
 function parseModels(value: string): string[] {
   return Array.from(new Set(value.split(/[\n,]/).map((m) => m.trim()).filter(Boolean)));
+}
+
+function cooldownText(until?: number): string | null {
+  if (!until || until <= Date.now()) return null;
+  const seconds = Math.ceil((until - Date.now()) / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.ceil(minutes / 60)}h`;
 }
 
 function AddAccountForm({ onClose }: { onClose: () => void }) {
@@ -180,6 +190,7 @@ function AccountCard({ account }: { account: AccountRow }) {
   const { data: settings } = useSettings();
   const update = useUpdateSettings();
   const updateAccount = useUpdateAccount();
+  const resetHealth = useResetAccountHealth();
   const [confirming, setConfirming] = useState(false);
   const [editing, setEditing] = useState(false);
   const [authMode, setAuthMode] = useState<AccountRow["authMode"]>(account.authMode ?? "auto");
@@ -188,6 +199,7 @@ function AccountCard({ account }: { account: AccountRow }) {
   const [staticModels, setStaticModels] = useState((account.staticModels ?? []).join("\n"));
 
   const isPinned = settings?.routingStrategy === account.url;
+  const coolingDown = cooldownText(account.health?.cooldownUntil);
 
   function togglePin() {
     update.mutate({
@@ -237,6 +249,13 @@ function AccountCard({ account }: { account: AccountRow }) {
           <div className="text-xs text-slate-400 mt-0.5 font-mono">
             Key: {account.keyHint}
           </div>
+          {account.health && (coolingDown || account.health.lastError) && (
+            <div className="text-xs mt-1 text-amber-600">
+              {coolingDown ? `冷却中：${coolingDown}` : "最近失败"}
+              {account.health.lastStatus ? ` · ${account.health.lastStatus}` : ""}
+              {account.health.lastError ? ` · ${account.health.lastError.slice(0, 80)}` : ""}
+            </div>
+          )}
           <div className="text-xs text-slate-400 mt-0.5">
             Auth: {account.authMode ?? "auto"} · Models: {account.modelsMode ?? "upstream"}
             {account.userAgent ? " · UA override" : ""}
@@ -267,6 +286,14 @@ function AccountCard({ account }: { account: AccountRow }) {
               className="px-2.5 py-1 text-xs text-slate-600 hover:text-indigo-600 hover:bg-indigo-50 rounded-md"
             >
               兼容
+            </button>
+          )}
+          {!confirming && coolingDown && (
+            <button
+              onClick={() => resetHealth.mutate(account.index)}
+              className="px-2.5 py-1 text-xs text-amber-700 hover:text-amber-800 hover:bg-amber-50 rounded-md"
+            >
+              恢复
             </button>
           )}
           {!confirming ? (

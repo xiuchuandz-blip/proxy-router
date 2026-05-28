@@ -4,6 +4,7 @@ import {
   getSettings, updateSettings,
   getStats, resetStats,
   exportAll, importAll,
+  getAccountHealth, resetAccountHealth,
   type Account, type Settings,
 } from "../lib/state";
 
@@ -19,6 +20,7 @@ router.get("/accounts", (_req, res) => {
     userAgent: a.userAgent ?? "",
     modelsMode: a.modelsMode ?? "upstream",
     staticModels: a.staticModels ?? [],
+    health: getAccountHealth(a.url),
   }));
   res.json(accounts);
 });
@@ -46,6 +48,15 @@ router.delete("/accounts/:index", (req, res) => {
   if (isNaN(idx)) { res.status(400).json({ error: "invalid index" }); return; }
   const ok = removeAccount(idx);
   if (!ok) { res.status(404).json({ error: "account not found" }); return; }
+  res.json({ ok: true });
+});
+
+router.post("/accounts/:index/health/reset", (req, res) => {
+  const idx = parseInt(req.params["index"] ?? "", 10);
+  if (isNaN(idx)) { res.status(400).json({ error: "invalid index" }); return; }
+  const account = getAccounts()[idx];
+  if (!account) { res.status(404).json({ error: "account not found" }); return; }
+  resetAccountHealth(account.url);
   res.json({ ok: true });
 });
 

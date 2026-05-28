@@ -36,6 +36,14 @@ export interface AccountStats {
   cacheHitTokens: number;
 }
 
+export interface AccountHealth {
+  cooldownUntil?: number;
+  failureCount: number;
+  lastError?: string;
+  lastFailureAt?: number;
+  lastStatus?: number;
+}
+
 /** A caller-side API key. allowedUpstreams=null means "all accounts". */
 export interface AccessKey {
   id: string;
@@ -105,6 +113,7 @@ let settings: Settings = loadSettingsFromEnv();
 let accessKeys: AccessKey[] = [];
 let rrIndex = 0;
 let statsMap = new Map<string, AccountStats>();
+let healthMap = new Map<string, AccountHealth>();
 
 // ---- Boot: load disk snapshot if present, else fall back to env ----
 
@@ -167,6 +176,7 @@ export function removeAccount(idx: number): boolean {
   if (idx < 0 || idx >= accounts.length) return false;
   const removed = accounts[idx]!;
   accounts.splice(idx, 1);
+  healthMap.delete(removed.url);
   for (const k of accessKeys) {
     if (k.allowedUpstreams) {
       k.allowedUpstreams = k.allowedUpstreams.filter((u) => u !== removed.url);
@@ -181,6 +191,9 @@ export function updateAccount(idx: number, patch: Partial<Account>): boolean {
   if (!acc) return false;
   const newUrl = (patch.url ?? acc.url).replace(/\/$/, "");
   if (newUrl !== acc.url) {
+    const health = healthMap.get(acc.url);
+    healthMap.delete(acc.url);
+    if (health) healthMap.set(newUrl, health);
     for (const k of accessKeys) {
       if (k.allowedUpstreams) {
         k.allowedUpstreams = k.allowedUpstreams.map((u) => (u === acc.url ? newUrl : u));
@@ -193,11 +206,17 @@ export function updateAccount(idx: number, patch: Partial<Account>): boolean {
 }
 
 /** Pick the next account, optionally restricted to a whitelist of URLs. */
-export function getNextAccount(allowedUrls?: string[] | null): Account | null {
+export function getNextAccount(allowedUrls?: string[] | null, excludedUrls: string[] = []): Account | null {
+  const now = Date.now();
   let pool = accounts;
   if (Array.isArray(allowedUrls)) {
     pool = accounts.filter((a) => allowedUrls.includes(a.url));
   }
+  pool = pool.filter((a) => !excludedUrls.includes(a.url));
+  pool = pool.filter((a) => {
+    const health = healthMap.get(a.url);
+    return !health?.cooldownUntil || health.cooldownUntil <= now;
+  });
   if (pool.length === 0) return null;
 
   const strategy = settings.routingStrategy;
@@ -235,6 +254,36 @@ export function findAccessKey(token: string): AccessKey | null {
 
 function generateKey(): string {
   return "sk-proxy-" + randomBytes(24).toString("base64url");
+}
+
+export function markAccountSuccess(url: string): void {
+  const current = healthMap.get(url);
+  if (!current) return;
+  if (!current.cooldownUntil && current.failureCount === 0) return;
+  healthMap.set(url, { failureCount: 0 });
+}
+
+export function markAccountCooldown(
+  url: string,
+  cooldownMs: number,
+  details: { status?: number; reason: string },
+): void {
+  const current = healthMap.get(url) ?? { failureCount: 0 };
+  healthMap.set(url, {
+    failureCount: current.failureCount + 1,
+    cooldownUntil: Date.now() + cooldownMs,
+    lastError: details.reason.slice(0, 500),
+    lastFailureAt: Date.now(),
+    lastStatus: details.status,
+  });
+}
+
+export function resetAccountHealth(url: string): void {
+  healthMap.delete(url);
+}
+
+export function getAccountHealth(url: string): AccountHealth {
+  return { failureCount: 0, ...(healthMap.get(url) ?? {}) };
 }
 
 function normalizeCacheSettings(value: unknown): CacheSettingsOverride | undefined {

@@ -33,6 +33,13 @@ export interface AccountRow {
   userAgent?: string;
   modelsMode?: "upstream" | "static";
   staticModels?: string[];
+  health?: {
+    cooldownUntil?: number;
+    failureCount: number;
+    lastError?: string;
+    lastFailureAt?: number;
+    lastStatus?: number;
+  };
 }
 
 export interface Settings {
@@ -143,6 +150,15 @@ export interface AccessKeyRow {
   allowedUpstreams: string[] | null;
   cacheSettings?: Partial<Pick<Settings, "cacheMode" | "cacheTTL">>;
   createdAt: number;
+}
+
+export function useResetAccountHealth() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (index: number) =>
+      apiFetch(`/accounts/${index}/health/reset`, { method: "POST" }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["accounts"] }); },
+  });
 }
 
 export function useAccessKeys() {
