@@ -46,6 +46,11 @@ const HOP_BY_HOP = new Set([
   "te", "trailers", "transfer-encoding", "upgrade", "host", "expect",
 ]);
 
+// undici (Node fetch) auto-decompresses the upstream body, so upstreamRes.body
+// is already plaintext. Forwarding the upstream's content-encoding/content-length
+// would tell the client to gunzip plaintext (Z_DATA_ERROR) or read a wrong length.
+const STRIP_RESPONSE_HEADERS = new Set(["content-encoding", "content-length"]);
+
 const CLIENT_AUTH_HEADERS = new Set(["authorization", "x-api-key"]);
 
 const REVEALING_HEADERS = new Set([
@@ -96,7 +101,10 @@ router.use("/v1", checkAccessKey, pickAccount, async (req: Request, res: Respons
     const headers: Record<string, string> = {};
     for (const [k, v] of Object.entries(req.headers)) {
       const lower = k.toLowerCase();
-      if (!HOP_BY_HOP.has(lower) && !CLIENT_AUTH_HEADERS.has(lower)) {
+      // content-encoding/content-length are dropped: the body is always re-serialized
+      // as plain JSON below, so the client's original values no longer apply.
+      if (!HOP_BY_HOP.has(lower) && !CLIENT_AUTH_HEADERS.has(lower)
+          && lower !== "content-encoding" && lower !== "content-length") {
         headers[k] = Array.isArray(v) ? v.join(", ") : (v ?? "");
       }
     }
@@ -131,7 +139,8 @@ router.use("/v1", checkAccessKey, pickAccount, async (req: Request, res: Respons
     res.status(upstreamRes.status);
     for (const [k, v] of upstreamRes.headers.entries()) {
       const lower = k.toLowerCase();
-      if (!HOP_BY_HOP.has(lower) && !REVEALING_HEADERS.has(lower) && !lower.startsWith("x-ratelimit")) {
+      if (!HOP_BY_HOP.has(lower) && !REVEALING_HEADERS.has(lower)
+          && !STRIP_RESPONSE_HEADERS.has(lower) && !lower.startsWith("x-ratelimit")) {
         res.setHeader(k, v);
       }
     }
