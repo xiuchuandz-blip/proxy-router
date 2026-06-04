@@ -1,9 +1,13 @@
 import { useState } from "react";
-import { Plus, Trash2, Pin, PinOff, Server, Key, Tag, X, Pencil, FolderPlus, Folder } from "lucide-react";
 import {
-  useAccounts, useAddAccount, useUpdateAccount, useRemoveAccount, useSettings, useUpdateSettings,
+  Plus, Trash2, Server, Key, Tag, X, Pencil, FolderPlus, Folder,
+  ChevronDown, ChevronRight, Snowflake, RotateCw, Activity, Check, AlertCircle,
+} from "lucide-react";
+import {
+  useAccounts, useAddAccount, useUpdateAccount, useRemoveAccount,
   useGroups, useAddGroup, useUpdateGroup, useRemoveGroup,
-  type AccountRow, type AccountInput, type Group,
+  useCooldowns, useClearCooldown, useTestAccount,
+  type AccountRow, type AccountInput, type Group, type AccountTestResult,
 } from "@/hooks/useAdmin";
 
 function parseModels(raw: string): string[] {
@@ -11,6 +15,16 @@ function parseModels(raw: string): string[] {
 }
 
 const UNGROUPED = "__ungrouped__";
+
+function formatCooldown(ms: number): string {
+  const totalSec = Math.ceil(ms / 1000);
+  if (totalSec < 60) return `${totalSec}s`;
+  const min = Math.floor(totalSec / 60);
+  if (min < 60) return `${min}m`;
+  const h = Math.floor(min / 60);
+  const remMin = min % 60;
+  return remMin > 0 ? `${h}h${remMin}m` : `${h}h`;
+}
 
 /** Shared add/edit form. When `editing` is provided, it pre-fills and updates instead of adding. */
 function AccountForm({
@@ -211,20 +225,37 @@ function AccountForm({
   );
 }
 
-function AccountCard({ account, groups }: { account: AccountRow; groups: Group[] }) {
+function TestResultBadge({ result }: { result: AccountTestResult }) {
+  if (result.ok) {
+    return (
+      <span className="inline-flex items-center gap-1 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-md px-2 py-0.5">
+        <Check className="w-3 h-3" />
+        正常 · {result.elapsedMs}ms
+        {typeof result.modelCount === "number" && ` · ${result.modelCount} 模型`}
+      </span>
+    );
+  }
+  return (
+    <span
+      className="inline-flex items-center gap-1 text-xs text-red-700 bg-red-50 border border-red-200 rounded-md px-2 py-0.5 max-w-full"
+      title={result.error}
+    >
+      <AlertCircle className="w-3 h-3 shrink-0" />
+      <span className="truncate">
+        失败{result.status ? ` · HTTP ${result.status}` : ""}{result.error ? ` · ${result.error}` : ""}
+      </span>
+    </span>
+  );
+}
+
+function AccountCard({ account, groups, cooldownMs }: { account: AccountRow; groups: Group[]; cooldownMs?: number }) {
   const remove = useRemoveAccount();
-  const { data: settings } = useSettings();
-  const update = useUpdateSettings();
+  const clearCd = useClearCooldown();
+  const test = useTestAccount();
   const [confirming, setConfirming] = useState(false);
   const [editing, setEditing] = useState(false);
 
-  const isPinned = settings?.routingStrategy === account.id || settings?.routingStrategy === account.url;
-
-  function togglePin() {
-    update.mutate({
-      routingStrategy: isPinned ? "round-robin" : account.id,
-    });
-  }
+  const cooling = typeof cooldownMs === "number" && cooldownMs > 0;
 
   if (editing) {
     return <AccountForm groups={groups} editing={account} onClose={() => setEditing(false)} />;
@@ -233,13 +264,13 @@ function AccountCard({ account, groups }: { account: AccountRow; groups: Group[]
   return (
     <div
       className={`group relative bg-white border rounded-xl p-4 transition-all hover:shadow-md ${
-        isPinned ? "border-indigo-300 ring-1 ring-indigo-200" : "border-slate-200"
+        cooling ? "border-sky-300 ring-1 ring-sky-200" : "border-slate-200"
       }`}
     >
       <div className="flex items-start gap-3">
         <div
           className={`w-10 h-10 rounded-lg flex items-center justify-center shrink-0 ${
-            isPinned ? "bg-indigo-100 text-indigo-600" : "bg-slate-100 text-slate-500"
+            cooling ? "bg-sky-100 text-sky-600" : "bg-slate-100 text-slate-500"
           }`}
         >
           <Server className="w-5 h-5" />
@@ -247,9 +278,9 @@ function AccountCard({ account, groups }: { account: AccountRow; groups: Group[]
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="font-semibold text-slate-900 truncate">{account.label}</span>
-            {isPinned && (
-              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-indigo-100 text-indigo-700 text-xs font-medium rounded-md">
-                <Pin className="w-3 h-3" /> 已固定
+            {cooling && (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 bg-sky-100 text-sky-700 text-xs font-medium rounded-md">
+                <Snowflake className="w-3 h-3" /> 冷却中 · 剩 {formatCooldown(cooldownMs!)}
               </span>
             )}
           </div>
@@ -265,19 +296,32 @@ function AccountCard({ account, groups }: { account: AccountRow; groups: Group[]
               <span className="ml-1 text-slate-500">({account.staticModels.join(", ")})</span>
             )}
           </div>
+          {(test.isPending || test.data) && (
+            <div className="mt-2">
+              {test.isPending
+                ? <span className="text-xs text-slate-400">测试中…</span>
+                : test.data && <TestResultBadge result={test.data} />}
+            </div>
+          )}
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {cooling && (
+            <button
+              onClick={() => clearCd.mutate(account.index)}
+              title="立即恢复（清除冷却）"
+              className="p-2 rounded-lg text-sky-600 hover:bg-sky-50 transition-colors"
+            >
+              <RotateCw className="w-4 h-4" />
+            </button>
+          )}
           <button
-            onClick={togglePin}
-            title={isPinned ? "取消固定，切回轮询" : "固定到此账号"}
-            className={`p-2 rounded-lg transition-colors ${
-              isPinned
-                ? "text-indigo-600 hover:bg-indigo-50"
-                : "text-slate-400 hover:text-indigo-600 hover:bg-indigo-50"
-            }`}
+            onClick={() => test.mutate(account.index)}
+            disabled={test.isPending}
+            title="测试连通性（发起一次 /v1/models 请求）"
+            className="p-2 rounded-lg text-slate-400 hover:text-emerald-600 hover:bg-emerald-50 transition-colors disabled:opacity-50"
           >
-            {isPinned ? <Pin className="w-4 h-4" /> : <PinOff className="w-4 h-4" />}
+            <Activity className="w-4 h-4" />
           </button>
           <button
             onClick={() => setEditing(true)}
@@ -415,16 +459,53 @@ function GroupManager({ groups, onClose }: { groups: Group[]; onClose: () => voi
   );
 }
 
+function GroupSection({
+  section, groups, cooldowns,
+}: {
+  section: { id: string; name: string; rows: AccountRow[] };
+  groups: Group[];
+  cooldowns: Record<string, number>;
+}) {
+  const [open, setOpen] = useState(true);
+  const coolingCount = section.rows.filter((a) => (cooldowns[a.id] ?? 0) > 0).length;
+
+  return (
+    <div className="space-y-2.5">
+      <button
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center gap-2 px-1 py-1 group/header text-left"
+      >
+        {open ? <ChevronDown className="w-4 h-4 text-slate-400" /> : <ChevronRight className="w-4 h-4 text-slate-400" />}
+        <Folder className={`w-4 h-4 ${section.id === UNGROUPED ? "text-slate-400" : "text-violet-500"}`} />
+        <h3 className="text-sm font-semibold text-slate-700 group-hover/header:text-slate-900">{section.name}</h3>
+        <span className="text-xs text-slate-400">{section.rows.length}</span>
+        {coolingCount > 0 && (
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-sky-100 text-sky-700 text-xs rounded">
+            <Snowflake className="w-3 h-3" /> {coolingCount}
+          </span>
+        )}
+      </button>
+      {open && (
+        section.rows.length === 0 ? (
+          <p className="text-xs text-slate-400 px-1 pb-1 pl-7">该分组下暂无账号</p>
+        ) : (
+          <div className="space-y-2.5 pl-1">
+            {section.rows.map((acc) => (
+              <AccountCard key={acc.id} account={acc} groups={groups} cooldownMs={cooldowns[acc.id]} />
+            ))}
+          </div>
+        )
+      )}
+    </div>
+  );
+}
+
 export default function Accounts() {
   const { data: accounts = [], isLoading } = useAccounts();
   const { data: groups = [] } = useGroups();
-  const { data: settings } = useSettings();
+  const { data: cooldowns = {} } = useCooldowns();
   const [showForm, setShowForm] = useState(false);
   const [showGroups, setShowGroups] = useState(false);
-
-  const strategy = settings?.routingStrategy ?? "round-robin";
-  const isRoundRobin = strategy === "round-robin";
-  const pinnedAcc = accounts.find((a) => a.id === strategy || a.url === strategy);
 
   // Group accounts by groupId for sectioned display. Ungrouped accounts go last.
   const sections: { id: string; name: string; rows: AccountRow[] }[] = [];
@@ -438,6 +519,7 @@ export default function Accounts() {
   }
 
   const hasGroups = groups.length > 0;
+  const coolingTotal = accounts.filter((a) => (cooldowns[a.id] ?? 0) > 0).length;
 
   return (
     <div className="space-y-4">
@@ -446,9 +528,11 @@ export default function Accounts() {
           <div>
             <h2 className="text-base font-semibold text-slate-900">上游账号</h2>
             <p className="text-sm text-slate-500 mt-0.5">
-              {isRoundRobin
-                ? `当前策略：轮询 · 共 ${accounts.length} 个账号`
-                : `当前策略：固定到 ${pinnedAcc?.label ?? "未知账号"}`}
+              共 {accounts.length} 个账号
+              {groups.length > 0 && ` · ${groups.length} 个分组`}
+              {coolingTotal > 0 && (
+                <span className="text-sky-600"> · {coolingTotal} 个冷却中</span>
+              )}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -490,26 +574,13 @@ export default function Accounts() {
       {!hasGroups ? (
         <div className="space-y-2.5">
           {accounts.map((acc) => (
-            <AccountCard key={acc.id} account={acc} groups={groups} />
+            <AccountCard key={acc.id} account={acc} groups={groups} cooldownMs={cooldowns[acc.id]} />
           ))}
         </div>
       ) : (
         <div className="space-y-5">
           {sections.map((sec) => (
-            <div key={sec.id} className="space-y-2.5">
-              <div className="flex items-center gap-2 px-1">
-                <Folder className={`w-4 h-4 ${sec.id === UNGROUPED ? "text-slate-400" : "text-violet-500"}`} />
-                <h3 className="text-sm font-semibold text-slate-700">{sec.name}</h3>
-                <span className="text-xs text-slate-400">{sec.rows.length}</span>
-              </div>
-              {sec.rows.length === 0 ? (
-                <p className="text-xs text-slate-400 px-1 pb-1">该分组下暂无账号</p>
-              ) : (
-                sec.rows.map((acc) => (
-                  <AccountCard key={acc.id} account={acc} groups={groups} />
-                ))
-              )}
-            </div>
+            <GroupSection key={sec.id} section={sec} groups={groups} cooldowns={cooldowns} />
           ))}
         </div>
       )}

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Save, Check, Shuffle, Pin, Database, Clock, Download, Upload, AlertTriangle } from "lucide-react";
+import { Save, Check, Shuffle, ArrowRightLeft, Database, Clock, Download, Upload, AlertTriangle } from "lucide-react";
 import {
-  useSettings, useUpdateSettings, useAccounts,
+  useSettings, useUpdateSettings,
   downloadExport, useImport,
   type Settings,
 } from "@/hooks/useAdmin";
@@ -213,7 +213,6 @@ function BackupSection() {
 
 export default function SettingsPage() {
   const { data: settings, isLoading } = useSettings();
-  const { data: accounts = [] } = useAccounts();
   const update = useUpdateSettings();
 
   const [form, setForm] = useState<Settings>({
@@ -232,14 +231,9 @@ export default function SettingsPage() {
     return <div className="text-center py-8 text-sm text-slate-400">加载中…</div>;
   }
 
-  const routingOptions = [
-    { value: "round-robin", label: "轮询", sub: "每次请求依次切换", icon: <Shuffle className="w-4 h-4" /> },
-    ...accounts.map((a) => ({
-      value: a.url,
-      label: `固定：${a.label}`,
-      sub: a.url,
-      icon: <Pin className="w-4 h-4" />,
-    })),
+  const routingOptions: { value: Settings["routingStrategy"]; label: string; sub: string; icon: React.ReactNode }[] = [
+    { value: "round-robin", label: "轮询", sub: "每次请求依次切换账号", icon: <Shuffle className="w-4 h-4" /> },
+    { value: "failover", label: "故障转移", sub: "锁定一个账号，报错/限流再切下一个", icon: <ArrowRightLeft className="w-4 h-4" /> },
   ];
 
   return (

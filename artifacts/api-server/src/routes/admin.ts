@@ -2,13 +2,16 @@ import { Router } from "express";
 import {
   getAccounts, addAccount, removeAccount, updateAccount,
   getGroups, addGroup, updateGroup, removeGroup,
+  getCooldowns, clearCooldown,
   getSettings, updateSettings,
   getStats, resetStats,
   exportAll, importAll,
-  type Account, type Settings,
+  type Account, type Settings, type RoutingStrategy,
 } from "../lib/state";
 
 const router = Router();
+
+const ROUTING_STRATEGIES: RoutingStrategy[] = ["round-robin", "failover"];
 
 router.get("/accounts", (_req, res) => {
   const accounts = getAccounts().map((a, i) => ({
@@ -94,8 +97,45 @@ router.get("/settings", (_req, res) => {
 });
 
 router.put("/settings", (req, res) => {
-  updateSettings(req.body as Partial<Settings>);
+  const body = req.body as Partial<Settings>;
+  if (body.routingStrategy !== undefined && !ROUTING_STRATEGIES.includes(body.routingStrategy)) {
+    res.status(400).json({ error: "routingStrategy 必须是 round-robin / failover 之一" });
+    return;
+  }
+  updateSettings(body);
   res.json(getSettings());
+});
+
+// ---------- Failover cooldowns ----------
+
+router.get("/cooldowns", (_req, res) => {
+  res.json(getCooldowns());
+});
+
+router.post("/accounts/:index/clear-cooldown", (req, res) => {
+  const idx = parseInt(req.params["index"] ?? "", 10);
+  if (isNaN(idx)) { res.status(400).json({ error: "invalid index" }); return; }
+  const acc = getAccounts()[idx];
+  if (!acc) { res.status(404).json({ error: "account not found" }); return; }
+  clearCooldown(acc.id);
+  res.json({ ok: true });
+});
+
+// ---------- Account connectivity test ----------
+
+router.post("/accounts/:index/test", async (req, res) => {
+  const idx = parseInt(req.params["index"] ?? "", 10);
+  if (isNaN(idx)) { res.status(400).json({ error: "invalid index" }); return; }
+  const acc = getAccounts()[idx];
+  if (!acc) { res.status(404).json({ error: "account not found" }); return; }
+
+  const started = Date.now();
+  try {
+    const result = await testAccount(acc);
+    res.json({ ...result, elapsedMs: Date.now() - started });
+  } catch (err) {
+    res.json({ ok: false, error: (err as Error).message, elapsedMs: Date.now() - started });
+  }
 });
 
 router.get("/stats", (_req, res) => {
@@ -125,5 +165,54 @@ router.post("/import", (req, res) => {
     res.status(400).json({ error: (err as Error).message });
   }
 });
+
+// ---------- Account connectivity test helper ----------
+
+interface TestResult {
+  ok: boolean;
+  status?: number;
+  error?: string;
+  modelCount?: number;
+}
+
+/**
+ * Probe an account with a lightweight, token-free GET /v1/models request — the same
+ * endpoint keepalive uses. Confirms the URL is reachable AND the upstream key is
+ * accepted (401/403 ⇒ bad key) without spending any tokens or guessing the chat
+ * endpoint shape. A 10s timeout guards against hung upstreams.
+ */
+async function testAccount(acc: Account): Promise<TestResult> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    // Mirror proxy.ts auth selection: Anthropic-style accounts use x-api-key.
+    const headers: Record<string, string> = {};
+    if (acc.authMode === "x-api-key") {
+      headers["x-api-key"] = acc.key;
+      headers["anthropic-version"] = "2023-06-01";
+    } else {
+      headers["authorization"] = `Bearer ${acc.key}`;
+    }
+    if (acc.userAgent) headers["user-agent"] = acc.userAgent;
+
+    const resp = await fetch(`${acc.url}/v1/models`, { method: "GET", headers, signal: controller.signal });
+    if (!resp.ok) {
+      let detail = "";
+      try { detail = (await resp.text()).slice(0, 200); } catch { /* ignore */ }
+      return { ok: false, status: resp.status, error: detail || `HTTP ${resp.status}` };
+    }
+    let modelCount: number | undefined;
+    try {
+      const data = await resp.json() as { data?: unknown[] };
+      if (Array.isArray(data.data)) modelCount = data.data.length;
+    } catch { /* non-JSON 200 still counts as reachable */ }
+    return { ok: true, status: resp.status, modelCount };
+  } catch (err) {
+    const e = err as Error;
+    return { ok: false, error: e.name === "AbortError" ? "请求超时（10s）" : e.message };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export default router;

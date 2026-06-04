@@ -32,10 +32,13 @@ export interface Account {
   groupId?: string | null;
 }
 
+/** Global default routing strategy. Per-key routingMode can override per request. */
+export type RoutingStrategy = "round-robin" | "failover";
+
 export interface Settings {
   cacheMode: CacheMode;
   cacheTTL: CacheTTL;
-  routingStrategy: string;
+  routingStrategy: RoutingStrategy;
 }
 
 export interface AccountStats {
@@ -136,6 +139,15 @@ function loadAccountsFromEnv(): Account[] {
   return [];
 }
 
+/**
+ * Normalize the global routing strategy to one of the two supported modes.
+ * Legacy values (a pinned account id/url from the old "fixed account" feature)
+ * collapse to "round-robin".
+ */
+function normalizeRoutingStrategy(v: unknown): RoutingStrategy {
+  return v === "failover" ? "failover" : "round-robin";
+}
+
 function loadSettingsFromEnv(): Settings {
   const rawMode = process.env["CACHE_MODE"] ?? "none";
   const rawTTL = process.env["CACHE_TTL"] ?? "5m";
@@ -144,7 +156,7 @@ function loadSettingsFromEnv(): Settings {
   return {
     cacheMode: validModes.includes(rawMode as CacheMode) ? (rawMode as CacheMode) : "none",
     cacheTTL: validTTLs.includes(rawTTL as CacheTTL) ? (rawTTL as CacheTTL) : "5m",
-    routingStrategy: process.env["ROUTING_STRATEGY"] ?? "round-robin",
+    routingStrategy: normalizeRoutingStrategy(process.env["ROUTING_STRATEGY"]),
   };
 }
 
@@ -155,7 +167,9 @@ let accessKeys: AccessKey[] = [];
 let statsMap = new Map<string, AccountStats>();
 
 // ---- Failover routing state (in-memory, reset on restart) ----
-const FAILOVER_COOLDOWN_MS = Number(process.env["FAILOVER_COOLDOWN_MS"] ?? 60_000);
+// Default 1h: a failed/exhausted account usually stays bad for a while, and a short
+// cooldown would route back to it too soon and fail again. Override via env if needed.
+const FAILOVER_COOLDOWN_MS = Number(process.env["FAILOVER_COOLDOWN_MS"] ?? 3_600_000);
 /** accountId -> epoch ms until which the account is skipped (set on failure). */
 const cooldownUntil = new Map<string, number>();
 /** keyId -> per-key routing cursor: round-robin index + failover sticky account. */
@@ -189,6 +203,7 @@ function applySnapshot(snap: Snapshot): void {
   accessKeys = (snap.accessKeys as AccessKey[]).map(normalizeAccessKey);
   if (snap.settings && typeof snap.settings === "object") {
     settings = { ...settings, ...(snap.settings as Partial<Settings>) };
+    settings.routingStrategy = normalizeRoutingStrategy(settings.routingStrategy);
   }
   statsMap = new Map(Object.entries((snap.stats ?? {}) as Record<string, AccountStats>));
 }
@@ -273,20 +288,19 @@ export function accountPoolSize(key: AccessKey | null): number {
   return resolvePool(key?.allowedUpstreams ?? null).length;
 }
 
-export type EffectiveRoutingMode = "round-robin" | "failover" | "pinned";
+export type EffectiveRoutingMode = "round-robin" | "failover";
 
 /** Resolve a key's effective routing mode, folding "inherit" into the global strategy. */
 export function getEffectiveRoutingMode(key: AccessKey | null): EffectiveRoutingMode {
   const mode = key?.routingMode ?? "inherit";
   if (mode === "round-robin") return "round-robin";
   if (mode === "failover") return "failover";
-  // inherit → global strategy: "round-robin" or a specific pinned account id/url.
-  return settings.routingStrategy === "round-robin" ? "round-robin" : "pinned";
+  // inherit → global strategy (round-robin | failover).
+  return settings.routingStrategy;
 }
 
 /**
  * Pick the next upstream account for a given access key.
- * - pinned (inherit + global pin): always the pinned account if present.
  * - round-robin: per-key rotating index, skipping cooling-down accounts.
  * - failover: reuse the sticky account while it's healthy; otherwise the first
  *   available (non-cooling) account, recorded as the new sticky.
@@ -301,13 +315,6 @@ export function pickAccountForKey(key: AccessKey | null, exclude?: Set<string>):
   if (fullPool.length === 0) return null;
 
   const mode = getEffectiveRoutingMode(key);
-
-  if (mode === "pinned") {
-    const strategy = settings.routingStrategy;
-    const pinned = fullPool.find((a) => a.id === strategy || a.url === strategy);
-    if (pinned) return pinned;
-    // Pinned target not in this key's pool — fall back to round-robin below.
-  }
 
   const available = fullPool.filter((a) => !isCoolingDown(a.id));
   const pool = available.length > 0 ? available : fullPool;
@@ -324,7 +331,7 @@ export function pickAccountForKey(key: AccessKey | null, exclude?: Set<string>):
     return next;
   }
 
-  // round-robin (also the pinned fallback)
+  // round-robin
   const routing = getKeyRouting(keyId);
   const acc = pool[routing.rrIndex % pool.length]!;
   routing.rrIndex++;
@@ -337,6 +344,22 @@ export function reportAccountFailure(accountId: string): void {
   for (const r of keyRouting.values()) {
     if (r.stickyId === accountId) delete r.stickyId;
   }
+}
+
+/** Active cooldowns: accountId -> remaining milliseconds. Expired entries are pruned. */
+export function getCooldowns(): Record<string, number> {
+  const now = Date.now();
+  const out: Record<string, number> = {};
+  for (const [id, until] of cooldownUntil.entries()) {
+    if (until <= now) { cooldownUntil.delete(id); continue; }
+    out[id] = until - now;
+  }
+  return out;
+}
+
+/** Manually clear an account's cooldown (admin "recover now"). Returns true if one was cleared. */
+export function clearCooldown(accountId: string): boolean {
+  return cooldownUntil.delete(accountId);
 }
 
 /** Resolve the cache settings for a request: per-key override wins, else global default. */
@@ -354,6 +377,9 @@ export function getSettings(): Settings {
 
 export function updateSettings(patch: Partial<Settings>): void {
   settings = { ...settings, ...patch };
+  if (patch.routingStrategy !== undefined) {
+    settings.routingStrategy = normalizeRoutingStrategy(patch.routingStrategy);
+  }
   persist();
 }
 
@@ -488,10 +514,14 @@ function persistStatsSoon(): void {
   }, 5_000);
 }
 
-export function getStats(): Record<string, AccountStats & { label: string }> {
-  const result: Record<string, AccountStats & { label: string }> = {};
+export function getStats(): Record<string, AccountStats & { label: string; groupId: string | null }> {
+  const result: Record<string, AccountStats & { label: string; groupId: string | null }> = {};
   for (const acc of accounts) {
-    result[acc.id] = { ...(statsMap.get(acc.id) ?? statsMap.get(acc.url) ?? emptyStats()), label: acc.label };
+    result[acc.id] = {
+      ...(statsMap.get(acc.id) ?? statsMap.get(acc.url) ?? emptyStats()),
+      label: acc.label,
+      groupId: acc.groupId ?? null,
+    };
   }
   return result;
 }

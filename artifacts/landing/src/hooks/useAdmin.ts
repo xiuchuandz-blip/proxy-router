@@ -56,7 +56,7 @@ export interface AccountInput {
 export interface Settings {
   cacheMode: "none" | "system-only" | "system+rolling";
   cacheTTL: "5m" | "1h";
-  routingStrategy: string;
+  routingStrategy: "round-robin" | "failover";
 }
 
 export interface AccountStats {
@@ -66,6 +66,15 @@ export interface AccountStats {
   cacheWriteTokens: number;
   cacheHitTokens: number;
   label: string;
+  groupId: string | null;
+}
+
+export interface AccountTestResult {
+  ok: boolean;
+  status?: number;
+  error?: string;
+  modelCount?: number;
+  elapsedMs: number;
 }
 
 export function useAccounts() {
@@ -139,6 +148,33 @@ export function useRemoveGroup() {
       void qc.invalidateQueries({ queryKey: ["groups"] });
       void qc.invalidateQueries({ queryKey: ["accounts"] });
     },
+  });
+}
+
+// ---------- Failover cooldowns ----------
+
+/** accountId -> remaining cooldown milliseconds. */
+export function useCooldowns() {
+  return useQuery<Record<string, number>>({
+    queryKey: ["cooldowns"],
+    queryFn: () => apiFetch<Record<string, number>>("/cooldowns"),
+    refetchInterval: 5000,
+  });
+}
+
+export function useClearCooldown() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (index: number) =>
+      apiFetch(`/accounts/${index}/clear-cooldown`, { method: "POST" }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["cooldowns"] }); },
+  });
+}
+
+export function useTestAccount() {
+  return useMutation({
+    mutationFn: (index: number) =>
+      apiFetch<AccountTestResult>(`/accounts/${index}/test`, { method: "POST" }),
   });
 }
 

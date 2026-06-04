@@ -1,6 +1,12 @@
-import { RotateCcw, Activity, ArrowDownToLine, ArrowUpFromLine, Database, Zap } from "lucide-react";
+import { useState } from "react";
+import {
+  RotateCcw, Activity, ArrowDownToLine, ArrowUpFromLine, Database, Zap,
+  ChevronDown, ChevronRight, Folder,
+} from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Legend, CartesianGrid } from "recharts";
-import { useStats, useResetStats, type AccountStats } from "@/hooks/useAdmin";
+import { useStats, useResetStats, useGroups, type AccountStats } from "@/hooks/useAdmin";
+
+const UNGROUPED = "__ungrouped__";
 
 function StatCard({
   label, value, sub, icon, color,
@@ -29,34 +35,133 @@ function StatCard({
   );
 }
 
-function sumStats(stats: Record<string, AccountStats>) {
-  const total = { requests: 0, inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheHitTokens: 0 };
-  for (const s of Object.values(stats)) {
-    total.requests += s.requests;
-    total.inputTokens += s.inputTokens;
-    total.outputTokens += s.outputTokens;
-    total.cacheWriteTokens += s.cacheWriteTokens;
-    total.cacheHitTokens += s.cacheHitTokens;
-  }
-  return total;
+interface Agg {
+  requests: number;
+  inputTokens: number;
+  outputTokens: number;
+  cacheWriteTokens: number;
+  cacheHitTokens: number;
+}
+
+function emptyAgg(): Agg {
+  return { requests: 0, inputTokens: 0, outputTokens: 0, cacheWriteTokens: 0, cacheHitTokens: 0 };
+}
+
+function addInto(target: Agg, s: AccountStats | Agg) {
+  target.requests += s.requests;
+  target.inputTokens += s.inputTokens;
+  target.outputTokens += s.outputTokens;
+  target.cacheWriteTokens += s.cacheWriteTokens;
+  target.cacheHitTokens += s.cacheHitTokens;
 }
 
 const CHART_COLORS = ["#6366f1", "#06b6d4", "#f59e0b", "#10b981"];
 
+/** Compact numeric summary row used in group headers and account detail rows. */
+function MiniStats({ s }: { s: Agg }) {
+  return (
+    <div className="flex items-center gap-3 text-xs text-slate-500 tabular-nums flex-wrap">
+      <span>{s.requests.toLocaleString()} 请求</span>
+      <span className="text-cyan-600">↓{s.inputTokens.toLocaleString()}</span>
+      <span className="text-amber-600">↑{s.outputTokens.toLocaleString()}</span>
+      <span className="text-violet-600">写{s.cacheWriteTokens.toLocaleString()}</span>
+      <span className="text-emerald-600">命中{s.cacheHitTokens.toLocaleString()}</span>
+    </div>
+  );
+}
+
+function GroupStatsCard({
+  name, isUngrouped, accounts,
+}: {
+  name: string;
+  isUngrouped: boolean;
+  accounts: (AccountStats & { id: string })[];
+}) {
+  const [open, setOpen] = useState(false);
+  const agg = emptyAgg();
+  for (const a of accounts) addInto(agg, a);
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+      <button
+        onClick={() => setOpen((v) => !v)}
+        className="w-full flex items-center gap-2.5 px-4 py-3 hover:bg-slate-50 transition-colors text-left"
+      >
+        {open ? <ChevronDown className="w-4 h-4 text-slate-400 shrink-0" /> : <ChevronRight className="w-4 h-4 text-slate-400 shrink-0" />}
+        <Folder className={`w-4 h-4 shrink-0 ${isUngrouped ? "text-slate-400" : "text-violet-500"}`} />
+        <span className="font-semibold text-slate-800 shrink-0">{name}</span>
+        <span className="text-xs text-slate-400 shrink-0">{accounts.length} 账号</span>
+        <div className="ml-auto hidden sm:block">
+          <MiniStats s={agg} />
+        </div>
+      </button>
+      <div className="sm:hidden px-4 pb-2 -mt-1">
+        <MiniStats s={agg} />
+      </div>
+
+      {open && (
+        <div className="border-t border-slate-100 divide-y divide-slate-50">
+          {accounts.length === 0 ? (
+            <p className="text-xs text-slate-400 px-4 py-3">该分组下暂无账号</p>
+          ) : (
+            accounts.map((a) => (
+              <div key={a.id} className="px-4 py-2.5 flex items-center gap-3 bg-slate-50/50">
+                <span className="text-sm text-slate-600 truncate min-w-0 flex-1">{a.label}</span>
+                <MiniStats s={a} />
+              </div>
+            ))
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Stats() {
   const { data: stats = {}, isLoading } = useStats();
+  const { data: groups = [] } = useGroups();
   const reset = useResetStats();
 
-  const total = sumStats(stats);
-  const entries = Object.entries(stats);
+  const entries = Object.entries(stats).map(([id, s]) => ({ id, ...s }));
 
-  const chartData = entries.map(([, s]) => ({
-    name: s.label.length > 12 ? s.label.slice(0, 12) + "…" : s.label,
-    输入: s.inputTokens,
-    输出: s.outputTokens,
-    缓存写入: s.cacheWriteTokens,
-    缓存命中: s.cacheHitTokens,
-  }));
+  const total = emptyAgg();
+  for (const e of entries) addInto(total, e);
+
+  // Build group sections: each group + an "ungrouped" bucket.
+  const sections: { id: string; name: string; isUngrouped: boolean; rows: (AccountStats & { id: string })[] }[] = [];
+  for (const g of groups) {
+    sections.push({
+      id: g.id,
+      name: g.name,
+      isUngrouped: false,
+      rows: entries.filter((e) => e.groupId === g.id),
+    });
+  }
+  const ungrouped = entries.filter((e) => !e.groupId || !groups.some((g) => g.id === e.groupId));
+  if (ungrouped.length > 0) {
+    sections.push({ id: UNGROUPED, name: "未分组", isUngrouped: true, rows: ungrouped });
+  }
+
+  // Chart: aggregate per group (falls back to per-account when there are no groups).
+  const chartData = groups.length > 0
+    ? sections.map((sec) => {
+        const agg = emptyAgg();
+        for (const r of sec.rows) addInto(agg, r);
+        return {
+          name: sec.name.length > 12 ? sec.name.slice(0, 12) + "…" : sec.name,
+          输入: agg.inputTokens,
+          输出: agg.outputTokens,
+          缓存写入: agg.cacheWriteTokens,
+          缓存命中: agg.cacheHitTokens,
+        };
+      })
+    : entries.map((s) => ({
+        name: s.label.length > 12 ? s.label.slice(0, 12) + "…" : s.label,
+        输入: s.inputTokens,
+        输出: s.outputTokens,
+        缓存写入: s.cacheWriteTokens,
+        缓存命中: s.cacheHitTokens,
+      }));
 
   const cacheHitRate =
     total.cacheHitTokens + total.inputTokens > 0
@@ -120,9 +225,25 @@ export default function Stats() {
             />
           </div>
 
+          {/* Per-group breakdown (expandable to per-account detail) */}
+          {entries.length > 0 && (
+            <div className="space-y-2.5">
+              {sections.map((sec) => (
+                <GroupStatsCard
+                  key={sec.id}
+                  name={sec.name}
+                  isUngrouped={sec.isUngrouped}
+                  accounts={sec.rows}
+                />
+              ))}
+            </div>
+          )}
+
           {chartData.length > 0 && total.requests > 0 && (
             <div className="bg-white border border-slate-200 rounded-xl p-5">
-              <h3 className="text-sm font-semibold text-slate-900 mb-4">各账号 Token 用量</h3>
+              <h3 className="text-sm font-semibold text-slate-900 mb-4">
+                {groups.length > 0 ? "各分组 Token 用量" : "各账号 Token 用量"}
+              </h3>
               <ResponsiveContainer width="100%" height={260}>
                 <BarChart data={chartData} margin={{ top: 5, right: 5, left: -10, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#f1f5f9" vertical={false} />

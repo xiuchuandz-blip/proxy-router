@@ -176,6 +176,9 @@ router.use("/v1", checkAccessKey, async (req: Request, res: Response) => {
         { status: upstreamRes.status, account: account.label },
         "Upstream returned failover status, trying next account",
       );
+      // Drain/cancel the discarded response body so the underlying connection is
+      // released instead of leaking until GC.
+      try { await upstreamRes.body?.cancel(); } catch { /* already closed */ }
       reportAccountFailure(account.id);
       lastError = new Error(`Upstream ${account.label} returned ${upstreamRes.status}`);
       continue;
