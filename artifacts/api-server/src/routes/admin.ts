@@ -1,6 +1,7 @@
 import { Router } from "express";
 import {
   getAccounts, addAccount, removeAccount, updateAccount,
+  getGroups, addGroup, updateGroup, removeGroup,
   getSettings, updateSettings,
   getStats, resetStats,
   exportAll, importAll,
@@ -20,6 +21,7 @@ router.get("/accounts", (_req, res) => {
     userAgent: a.userAgent ?? "",
     modelsMode: a.modelsMode ?? "upstream",
     staticModels: a.staticModels ?? [],
+    groupId: a.groupId ?? null,
   }));
   res.json(accounts);
 });
@@ -38,6 +40,7 @@ router.post("/accounts", (req, res) => {
     userAgent: body.userAgent,
     modelsMode: body.modelsMode,
     staticModels: body.staticModels,
+    groupId: body.groupId ?? null,
   });
   res.json({ ok: true });
 });
@@ -55,6 +58,34 @@ router.delete("/accounts/:index", (req, res) => {
   if (isNaN(idx)) { res.status(400).json({ error: "invalid index" }); return; }
   const ok = removeAccount(idx);
   if (!ok) { res.status(404).json({ error: "account not found" }); return; }
+  res.json({ ok: true });
+});
+
+// ---------- Groups (UI-only labels) ----------
+
+router.get("/groups", (_req, res) => {
+  res.json(getGroups());
+});
+
+router.post("/groups", (req, res) => {
+  const body = req.body as { name?: string };
+  if (!body.name?.trim()) { res.status(400).json({ error: "name 必填" }); return; }
+  res.json(addGroup(body.name));
+});
+
+router.patch("/groups/:id", (req, res) => {
+  const id = req.params["id"]!;
+  const body = req.body as { name?: string };
+  if (!body.name?.trim()) { res.status(400).json({ error: "name 必填" }); return; }
+  const ok = updateGroup(id, body.name);
+  if (!ok) { res.status(404).json({ error: "分组不存在" }); return; }
+  res.json({ ok: true });
+});
+
+router.delete("/groups/:id", (req, res) => {
+  const id = req.params["id"]!;
+  const ok = removeGroup(id);
+  if (!ok) { res.status(404).json({ error: "分组不存在" }); return; }
   res.json({ ok: true });
 });
 

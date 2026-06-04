@@ -7,6 +7,18 @@ export type CacheTTL = "5m" | "1h";
 export type AccountAuthMode = "auto" | "bearer" | "x-api-key";
 export type AccountModelsMode = "upstream" | "static";
 
+/** Per-key routing mode. "inherit" = use the global routingStrategy setting. */
+export type RoutingMode = "inherit" | "round-robin" | "failover";
+/** Per-key cache override; "inherit" = use the global cache setting. */
+export type CacheModeOrInherit = CacheMode | "inherit";
+export type CacheTTLOrInherit = CacheTTL | "inherit";
+
+/** An account group — a UI-only label for organizing accounts. Does NOT affect routing. */
+export interface Group {
+  id: string;
+  name: string;
+}
+
 export interface Account {
   id: string;
   url: string;
@@ -16,6 +28,8 @@ export interface Account {
   userAgent?: string;
   modelsMode?: AccountModelsMode;
   staticModels?: string[];
+  /** Group this account belongs to (UI-only). null/undefined = ungrouped. */
+  groupId?: string | null;
 }
 
 export interface Settings {
@@ -40,6 +54,18 @@ export interface AccessKey {
   /** List of account ids this key may use. Legacy URL entries are still accepted. null = all accounts. */
   allowedUpstreams: string[] | null;
   createdAt: number;
+  /** Per-key routing mode. Defaults to "inherit" (use global routingStrategy). */
+  routingMode?: RoutingMode;
+  /** Per-key cache mode override. Defaults to "inherit" (use global cacheMode). */
+  cacheMode?: CacheModeOrInherit;
+  /** Per-key cache TTL override. Defaults to "inherit" (use global cacheTTL). */
+  cacheTTL?: CacheTTLOrInherit;
+}
+
+/** Resolved cache settings actually applied to a request. */
+export interface ResolvedCache {
+  cacheMode: CacheMode;
+  cacheTTL: CacheTTL;
 }
 
 function normalizeAccount(a: Partial<Account>): Account {
@@ -53,15 +79,41 @@ function normalizeAccount(a: Partial<Account>): Account {
   const staticModels = Array.isArray(a.staticModels)
     ? Array.from(new Set(a.staticModels.map(String).map((m) => m.trim()).filter(Boolean)))
     : undefined;
+  const groupId = typeof a.groupId === "string" && a.groupId.trim() ? a.groupId.trim() : null;
   return {
     id: String(a.id ?? randomUUID()),
     url: String(a.url ?? "").replace(/\/$/, ""),
     key: String(a.key ?? ""),
     label: String(a.label ?? a.url ?? ""),
+    groupId,
     ...(authMode ? { authMode } : {}),
     ...(userAgent ? { userAgent } : {}),
     ...(modelsMode ? { modelsMode } : {}),
     ...(staticModels && staticModels.length > 0 ? { staticModels } : {}),
+  };
+}
+
+const VALID_ROUTING_MODES: RoutingMode[] = ["inherit", "round-robin", "failover"];
+const VALID_CACHE_MODES_INHERIT: CacheModeOrInherit[] = ["inherit", "none", "system-only", "system+rolling"];
+const VALID_CACHE_TTLS_INHERIT: CacheTTLOrInherit[] = ["inherit", "5m", "1h"];
+
+/** Normalize a stored/incoming access key, defaulting the per-key overrides to "inherit". */
+function normalizeAccessKey(k: Partial<AccessKey>): AccessKey {
+  const routingMode = VALID_ROUTING_MODES.includes(k.routingMode as RoutingMode)
+    ? (k.routingMode as RoutingMode) : "inherit";
+  const cacheMode = VALID_CACHE_MODES_INHERIT.includes(k.cacheMode as CacheModeOrInherit)
+    ? (k.cacheMode as CacheModeOrInherit) : "inherit";
+  const cacheTTL = VALID_CACHE_TTLS_INHERIT.includes(k.cacheTTL as CacheTTLOrInherit)
+    ? (k.cacheTTL as CacheTTLOrInherit) : "inherit";
+  return {
+    id: String(k.id ?? randomUUID()),
+    name: String(k.name ?? "未命名"),
+    key: String(k.key ?? generateKey()),
+    allowedUpstreams: Array.isArray(k.allowedUpstreams) ? k.allowedUpstreams.map(String) : null,
+    createdAt: Number(k.createdAt ?? Date.now()),
+    routingMode,
+    cacheMode,
+    cacheTTL,
   };
 }
 
@@ -97,22 +149,44 @@ function loadSettingsFromEnv(): Settings {
 }
 
 let accounts: Account[] = [];
+let groups: Group[] = [];
 let settings: Settings = loadSettingsFromEnv();
 let accessKeys: AccessKey[] = [];
-let rrIndex = 0;
 let statsMap = new Map<string, AccountStats>();
+
+// ---- Failover routing state (in-memory, reset on restart) ----
+const FAILOVER_COOLDOWN_MS = Number(process.env["FAILOVER_COOLDOWN_MS"] ?? 60_000);
+/** accountId -> epoch ms until which the account is skipped (set on failure). */
+const cooldownUntil = new Map<string, number>();
+/** keyId -> per-key routing cursor: round-robin index + failover sticky account. */
+const keyRouting = new Map<string, { rrIndex: number; stickyId?: string }>();
+
+function getKeyRouting(keyId: string): { rrIndex: number; stickyId?: string } {
+  let r = keyRouting.get(keyId);
+  if (!r) { r = { rrIndex: 0 }; keyRouting.set(keyId, r); }
+  return r;
+}
+
+function isCoolingDown(accountId: string): boolean {
+  const until = cooldownUntil.get(accountId);
+  if (until === undefined) return false;
+  if (Date.now() >= until) { cooldownUntil.delete(accountId); return false; }
+  return true;
+}
 
 // ---- Boot: load disk snapshot if present, else fall back to env ----
 
+function normalizeGroup(g: Partial<Group>): Group {
+  return {
+    id: String(g.id ?? randomUUID()),
+    name: String(g.name ?? "未命名分组").trim() || "未命名分组",
+  };
+}
+
 function applySnapshot(snap: Snapshot): void {
   accounts = (snap.accounts as Account[]).map(normalizeAccount);
-  accessKeys = (snap.accessKeys as AccessKey[]).map((k) => ({
-    id: String(k.id ?? randomUUID()),
-    name: String(k.name ?? "未命名"),
-    key: String(k.key ?? generateKey()),
-    allowedUpstreams: Array.isArray(k.allowedUpstreams) ? k.allowedUpstreams.map(String) : null,
-    createdAt: Number(k.createdAt ?? Date.now()),
-  }));
+  groups = Array.isArray(snap.groups) ? (snap.groups as Group[]).map(normalizeGroup) : [];
+  accessKeys = (snap.accessKeys as AccessKey[]).map(normalizeAccessKey);
   if (snap.settings && typeof snap.settings === "object") {
     settings = { ...settings, ...(snap.settings as Partial<Settings>) };
   }
@@ -141,6 +215,7 @@ function persist(): void {
     accessKeys,
     settings,
     stats: Object.fromEntries(statsMap),
+    groups,
   });
 }
 
@@ -187,23 +262,88 @@ export function updateAccount(idx: number, patch: Partial<Account>): boolean {
   return true;
 }
 
-/** Pick the next account, optionally restricted to a whitelist of URLs. */
-export function getNextAccount(allowedUrls?: string[] | null): Account | null {
-  let pool = accounts;
-  if (Array.isArray(allowedUrls)) {
-    pool = accounts.filter((a) => allowedUrls.includes(a.id) || allowedUrls.includes(a.url));
-  }
-  if (pool.length === 0) return null;
+/** Resolve the candidate pool for a key's allowedUpstreams (id or legacy url match). */
+function resolvePool(allowedUpstreams: string[] | null | undefined): Account[] {
+  if (!Array.isArray(allowedUpstreams)) return accounts;
+  return accounts.filter((a) => allowedUpstreams.includes(a.id) || allowedUpstreams.includes(a.url));
+}
 
-  const strategy = settings.routingStrategy;
-  if (strategy !== "round-robin") {
-    const pinned = pool.find((a) => a.id === strategy || a.url === strategy);
+/** Number of accounts a key may route to — bounds failover retry attempts. */
+export function accountPoolSize(key: AccessKey | null): number {
+  return resolvePool(key?.allowedUpstreams ?? null).length;
+}
+
+export type EffectiveRoutingMode = "round-robin" | "failover" | "pinned";
+
+/** Resolve a key's effective routing mode, folding "inherit" into the global strategy. */
+export function getEffectiveRoutingMode(key: AccessKey | null): EffectiveRoutingMode {
+  const mode = key?.routingMode ?? "inherit";
+  if (mode === "round-robin") return "round-robin";
+  if (mode === "failover") return "failover";
+  // inherit → global strategy: "round-robin" or a specific pinned account id/url.
+  return settings.routingStrategy === "round-robin" ? "round-robin" : "pinned";
+}
+
+/**
+ * Pick the next upstream account for a given access key.
+ * - pinned (inherit + global pin): always the pinned account if present.
+ * - round-robin: per-key rotating index, skipping cooling-down accounts.
+ * - failover: reuse the sticky account while it's healthy; otherwise the first
+ *   available (non-cooling) account, recorded as the new sticky.
+ * Cooling-down accounts are skipped; if that empties the pool, cooldown is ignored
+ * as a last resort rather than hard-failing.
+ */
+export function pickAccountForKey(key: AccessKey | null, exclude?: Set<string>): Account | null {
+  let fullPool = resolvePool(key?.allowedUpstreams ?? null);
+  if (exclude && exclude.size > 0) {
+    fullPool = fullPool.filter((a) => !exclude.has(a.id));
+  }
+  if (fullPool.length === 0) return null;
+
+  const mode = getEffectiveRoutingMode(key);
+
+  if (mode === "pinned") {
+    const strategy = settings.routingStrategy;
+    const pinned = fullPool.find((a) => a.id === strategy || a.url === strategy);
     if (pinned) return pinned;
+    // Pinned target not in this key's pool — fall back to round-robin below.
   }
 
-  const acc = pool[rrIndex % pool.length]!;
-  rrIndex++;
+  const available = fullPool.filter((a) => !isCoolingDown(a.id));
+  const pool = available.length > 0 ? available : fullPool;
+  const keyId = key?.id ?? "__anon__";
+
+  if (mode === "failover") {
+    const routing = getKeyRouting(keyId);
+    if (routing.stickyId) {
+      const sticky = pool.find((a) => a.id === routing.stickyId);
+      if (sticky) return sticky;
+    }
+    const next = pool[0]!;
+    routing.stickyId = next.id;
+    return next;
+  }
+
+  // round-robin (also the pinned fallback)
+  const routing = getKeyRouting(keyId);
+  const acc = pool[routing.rrIndex % pool.length]!;
+  routing.rrIndex++;
   return acc;
+}
+
+/** Mark an account as temporarily unavailable (failover cooldown) and clear any sticky pointing to it. */
+export function reportAccountFailure(accountId: string): void {
+  cooldownUntil.set(accountId, Date.now() + FAILOVER_COOLDOWN_MS);
+  for (const r of keyRouting.values()) {
+    if (r.stickyId === accountId) delete r.stickyId;
+  }
+}
+
+/** Resolve the cache settings for a request: per-key override wins, else global default. */
+export function resolveCacheForKey(key: AccessKey | null): ResolvedCache {
+  const mode = key?.cacheMode && key.cacheMode !== "inherit" ? key.cacheMode : settings.cacheMode;
+  const ttl = key?.cacheTTL && key.cacheTTL !== "inherit" ? key.cacheTTL : settings.cacheTTL;
+  return { cacheMode: mode, cacheTTL: ttl };
 }
 
 // ---------- Settings ----------
@@ -236,16 +376,22 @@ export interface CreateKeyInput {
   name: string;
   key?: string;
   allowedUpstreams?: string[] | null;
+  routingMode?: RoutingMode;
+  cacheMode?: CacheModeOrInherit;
+  cacheTTL?: CacheTTLOrInherit;
 }
 
 export function addAccessKey(input: CreateKeyInput): AccessKey {
-  const entry: AccessKey = {
+  const entry = normalizeAccessKey({
     id: randomUUID(),
     name: input.name.trim() || "未命名密钥",
     key: input.key?.trim() || generateKey(),
     allowedUpstreams: input.allowedUpstreams ?? null,
     createdAt: Date.now(),
-  };
+    routingMode: input.routingMode,
+    cacheMode: input.cacheMode,
+    cacheTTL: input.cacheTTL,
+  });
   accessKeys.push(entry);
   persist();
   return entry;
@@ -253,12 +399,55 @@ export function addAccessKey(input: CreateKeyInput): AccessKey {
 
 export function updateAccessKey(
   id: string,
-  patch: Partial<Pick<AccessKey, "name" | "allowedUpstreams">>,
+  patch: Partial<Pick<AccessKey, "name" | "allowedUpstreams" | "routingMode" | "cacheMode" | "cacheTTL">>,
 ): boolean {
   const k = accessKeys.find((x) => x.id === id);
   if (!k) return false;
   if (patch.name !== undefined) k.name = patch.name.trim() || k.name;
   if (patch.allowedUpstreams !== undefined) k.allowedUpstreams = patch.allowedUpstreams;
+  if (patch.routingMode !== undefined && VALID_ROUTING_MODES.includes(patch.routingMode)) {
+    k.routingMode = patch.routingMode;
+  }
+  if (patch.cacheMode !== undefined && VALID_CACHE_MODES_INHERIT.includes(patch.cacheMode)) {
+    k.cacheMode = patch.cacheMode;
+  }
+  if (patch.cacheTTL !== undefined && VALID_CACHE_TTLS_INHERIT.includes(patch.cacheTTL)) {
+    k.cacheTTL = patch.cacheTTL;
+  }
+  persist();
+  return true;
+}
+
+// ---------- Groups (UI-only labels, do not affect routing) ----------
+
+export function getGroups(): Group[] {
+  return groups.map((g) => ({ ...g }));
+}
+
+export function addGroup(name: string): Group {
+  const entry = normalizeGroup({ name });
+  groups.push(entry);
+  persist();
+  return entry;
+}
+
+export function updateGroup(id: string, name: string): boolean {
+  const g = groups.find((x) => x.id === id);
+  if (!g) return false;
+  const trimmed = name.trim();
+  if (trimmed) g.name = trimmed;
+  persist();
+  return true;
+}
+
+/** Remove a group; member accounts are kept but reset to ungrouped (groupId=null). */
+export function removeGroup(id: string): boolean {
+  const before = groups.length;
+  groups = groups.filter((g) => g.id !== id);
+  if (groups.length === before) return false;
+  for (const a of accounts) {
+    if (a.groupId === id) a.groupId = null;
+  }
   persist();
   return true;
 }
@@ -321,6 +510,7 @@ export interface ExportPayload {
   accessKeys: AccessKey[];
   settings: Settings;
   stats: Record<string, AccountStats>;
+  groups: Group[];
 }
 
 export function exportAll(): ExportPayload {
@@ -331,6 +521,7 @@ export function exportAll(): ExportPayload {
     accessKeys: getAccessKeys(),
     settings: getSettings(),
     stats: Object.fromEntries(statsMap),
+    groups: getGroups(),
   };
 }
 
@@ -355,13 +546,11 @@ export function importAll(payload: unknown, opts: ImportOptions = {}): ImportRes
     : [];
 
   const incomingKeys: AccessKey[] = Array.isArray(data.accessKeys)
-    ? data.accessKeys.map((k) => ({
-        id: String(k.id ?? randomUUID()),
-        name: String(k.name ?? "未命名"),
-        key: String(k.key ?? generateKey()),
-        allowedUpstreams: Array.isArray(k.allowedUpstreams) ? k.allowedUpstreams.map(String) : null,
-        createdAt: Number(k.createdAt ?? Date.now()),
-      }))
+    ? data.accessKeys.map(normalizeAccessKey)
+    : [];
+
+  const incomingGroups: Group[] = Array.isArray(data.groups)
+    ? data.groups.map(normalizeGroup)
     : [];
 
   const incomingSettings = (data.settings && typeof data.settings === "object")
@@ -383,10 +572,14 @@ export function importAll(payload: unknown, opts: ImportOptions = {}): ImportRes
         added.keys++;
       }
     }
+    for (const g of incomingGroups) {
+      if (!groups.some((x) => x.id === g.id || x.name === g.name)) groups.push(g);
+    }
     if (incomingSettings) settings = { ...settings, ...incomingSettings };
   } else {
     accounts = incomingAccounts;
     accessKeys = incomingKeys;
+    groups = incomingGroups;
     if (incomingSettings) settings = { ...settings, ...incomingSettings };
     if (data.stats && typeof data.stats === "object") {
       statsMap = new Map(Object.entries(data.stats as Record<string, AccountStats>));

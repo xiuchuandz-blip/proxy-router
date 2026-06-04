@@ -12,6 +12,8 @@ export interface Snapshot {
   accessKeys: unknown[];
   settings: unknown;
   stats: Record<string, unknown>;
+  /** Account groups (UI-only labels). Optional for backward compat with older snapshots. */
+  groups?: unknown[];
 }
 
 export function loadSnapshot(): Snapshot | null {

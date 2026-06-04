@@ -1,10 +1,28 @@
 import { useState, type FormEvent } from "react";
-import { Plus, Trash2, KeyRound, Copy, Check, X, Server } from "lucide-react";
+import { Plus, Trash2, KeyRound, Copy, Check, X, Server, Shuffle, ArrowRightLeft, Database, SlidersHorizontal } from "lucide-react";
 import {
   useAccessKeys, useAddAccessKey, useUpdateAccessKey, useRemoveAccessKey,
   useAccounts,
   type AccessKeyRow, type AccountRow,
+  type RoutingMode, type CacheModeOrInherit, type CacheTTLOrInherit,
 } from "@/hooks/useAdmin";
+
+const ROUTING_LABELS: Record<RoutingMode, string> = {
+  inherit: "继承全局",
+  "round-robin": "轮询",
+  failover: "故障转移",
+};
+const CACHE_MODE_LABELS: Record<CacheModeOrInherit, string> = {
+  inherit: "继承全局",
+  none: "不启用",
+  "system-only": "System Only",
+  "system+rolling": "System + Rolling",
+};
+const CACHE_TTL_LABELS: Record<CacheTTLOrInherit, string> = {
+  inherit: "继承全局",
+  "5m": "5 分钟",
+  "1h": "1 小时",
+};
 
 function CopyButton({ value }: { value: string }) {
   const [copied, setCopied] = useState(false);
@@ -196,6 +214,17 @@ function KeyCard({ k, accounts }: { k: AccessKeyRow; accounts: AccountRow[] }) {
   const [draft, setDraft] = useState<string[] | null>(k.allowedUpstreams);
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState(k.name);
+  const [editingPolicy, setEditingPolicy] = useState(false);
+  const [routingDraft, setRoutingDraft] = useState<RoutingMode>(k.routingMode);
+  const [cacheModeDraft, setCacheModeDraft] = useState<CacheModeOrInherit>(k.cacheMode);
+  const [cacheTTLDraft, setCacheTTLDraft] = useState<CacheTTLOrInherit>(k.cacheTTL);
+
+  function savePolicy() {
+    update.mutate(
+      { id: k.id, routingMode: routingDraft, cacheMode: cacheModeDraft, cacheTTL: cacheTTLDraft },
+      { onSuccess: () => setEditingPolicy(false) },
+    );
+  }
 
   const allCount = accounts.length;
   const allowedCount = k.allowedUpstreams === null
@@ -273,11 +302,34 @@ function KeyCard({ k, accounts }: { k: AccessKeyRow; accounts: AccountRow[] }) {
             <CopyButton value={k.key} />
           </div>
           <div className="text-xs text-slate-400 mt-1.5">可调用：{allowedLabel}</div>
+          <div className="flex items-center gap-3 text-xs text-slate-400 mt-1">
+            <span className="inline-flex items-center gap-1">
+              {k.routingMode === "failover" ? <ArrowRightLeft className="w-3 h-3" /> : <Shuffle className="w-3 h-3" />}
+              路由：{ROUTING_LABELS[k.routingMode]}
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <Database className="w-3 h-3" />
+              缓存：{CACHE_MODE_LABELS[k.cacheMode]}
+              {k.cacheMode !== "inherit" && k.cacheMode !== "none" && ` · ${CACHE_TTL_LABELS[k.cacheTTL]}`}
+            </span>
+          </div>
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
-          {!editing && !confirming && (
+          {!editing && !editingPolicy && !confirming && (
             <>
+              <button
+                onClick={() => {
+                  setRoutingDraft(k.routingMode);
+                  setCacheModeDraft(k.cacheMode);
+                  setCacheTTLDraft(k.cacheTTL);
+                  setEditingPolicy(true);
+                }}
+                title="策略与缓存"
+                className="px-2.5 py-1 text-xs text-slate-600 hover:text-indigo-600 hover:bg-indigo-50 rounded-md inline-flex items-center gap-1"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" /> 策略
+              </button>
               <button
                 onClick={() => { setDraft(k.allowedUpstreams); setEditing(true); }}
                 className="px-2.5 py-1 text-xs text-slate-600 hover:text-indigo-600 hover:bg-indigo-50 rounded-md"
@@ -311,6 +363,72 @@ function KeyCard({ k, accounts }: { k: AccessKeyRow; accounts: AccountRow[] }) {
           )}
         </div>
       </div>
+
+      {editingPolicy && (
+        <div className="mt-4 pt-4 border-t border-slate-100 space-y-4">
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
+              <ArrowRightLeft className="w-3.5 h-3.5" /> 调用策略
+            </label>
+            <select
+              value={routingDraft}
+              onChange={(e) => setRoutingDraft(e.target.value as RoutingMode)}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              <option value="inherit">继承全局默认</option>
+              <option value="round-robin">轮询：每次请求依次切换账号</option>
+              <option value="failover">故障转移：锁定一个账号，报错/限流再切下一个</option>
+            </select>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-slate-600 flex items-center gap-1.5">
+              <Database className="w-3.5 h-3.5" /> 缓存模式
+            </label>
+            <select
+              value={cacheModeDraft}
+              onChange={(e) => setCacheModeDraft(e.target.value as CacheModeOrInherit)}
+              className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+            >
+              <option value="inherit">继承全局默认</option>
+              <option value="none">不启用</option>
+              <option value="system-only">System Only</option>
+              <option value="system+rolling">System + Rolling</option>
+            </select>
+          </div>
+
+          {cacheModeDraft !== "inherit" && cacheModeDraft !== "none" && (
+            <div className="space-y-1.5">
+              <label className="text-xs font-semibold text-slate-600">缓存时长</label>
+              <select
+                value={cacheTTLDraft}
+                onChange={(e) => setCacheTTLDraft(e.target.value as CacheTTLOrInherit)}
+                className="w-full px-3 py-2 text-sm bg-white border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-indigo-500"
+              >
+                <option value="inherit">继承全局默认</option>
+                <option value="5m">5 分钟</option>
+                <option value="1h">1 小时（需 extended beta）</option>
+              </select>
+            </div>
+          )}
+
+          <div className="flex gap-2">
+            <button
+              onClick={savePolicy}
+              disabled={update.isPending}
+              className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium rounded-md disabled:opacity-50"
+            >
+              {update.isPending ? "保存中…" : "保存"}
+            </button>
+            <button
+              onClick={() => setEditingPolicy(false)}
+              className="px-3 py-1.5 bg-white border border-slate-300 hover:bg-slate-50 text-slate-600 text-xs font-medium rounded-md"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
 
       {editing && (
         <div className="mt-4 pt-4 border-t border-slate-100 space-y-3">

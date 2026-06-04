@@ -34,6 +34,23 @@ export interface AccountRow {
   userAgent: string;
   modelsMode: "upstream" | "static";
   staticModels: string[];
+  groupId: string | null;
+}
+
+export interface Group {
+  id: string;
+  name: string;
+}
+
+export interface AccountInput {
+  url: string;
+  key: string;
+  label: string;
+  authMode?: string;
+  userAgent?: string;
+  modelsMode?: string;
+  staticModels?: string[];
+  groupId?: string | null;
 }
 
 export interface Settings {
@@ -62,8 +79,17 @@ export function useAccounts() {
 export function useAddAccount() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: { url: string; key: string; label: string; authMode?: string; userAgent?: string; modelsMode?: string; staticModels?: string[] }) =>
+    mutationFn: (data: AccountInput) =>
       apiFetch("/accounts", { method: "POST", body: JSON.stringify(data) }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["accounts"] }); },
+  });
+}
+
+export function useUpdateAccount() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ index, ...patch }: { index: number } & Partial<AccountInput>) =>
+      apiFetch(`/accounts/${index}`, { method: "PATCH", body: JSON.stringify(patch) }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ["accounts"] }); },
   });
 }
@@ -74,6 +100,45 @@ export function useRemoveAccount() {
     mutationFn: (index: number) =>
       apiFetch(`/accounts/${index}`, { method: "DELETE" }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ["accounts"] }); },
+  });
+}
+
+// ---------- Groups ----------
+
+export function useGroups() {
+  return useQuery<Group[]>({
+    queryKey: ["groups"],
+    queryFn: () => apiFetch<Group[]>("/groups"),
+    refetchInterval: 5000,
+  });
+}
+
+export function useAddGroup() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (name: string) =>
+      apiFetch<Group>("/groups", { method: "POST", body: JSON.stringify({ name }) }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["groups"] }); },
+  });
+}
+
+export function useUpdateGroup() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, name }: { id: string; name: string }) =>
+      apiFetch(`/groups/${id}`, { method: "PATCH", body: JSON.stringify({ name }) }),
+    onSuccess: () => { void qc.invalidateQueries({ queryKey: ["groups"] }); },
+  });
+}
+
+export function useRemoveGroup() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => apiFetch(`/groups/${id}`, { method: "DELETE" }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["groups"] });
+      void qc.invalidateQueries({ queryKey: ["accounts"] });
+    },
   });
 }
 
@@ -111,12 +176,19 @@ export function useResetStats() {
 
 // ---------- Access keys ----------
 
+export type RoutingMode = "inherit" | "round-robin" | "failover";
+export type CacheModeOrInherit = "inherit" | "none" | "system-only" | "system+rolling";
+export type CacheTTLOrInherit = "inherit" | "5m" | "1h";
+
 export interface AccessKeyRow {
   id: string;
   name: string;
   key: string;
   allowedUpstreams: string[] | null;
   createdAt: number;
+  routingMode: RoutingMode;
+  cacheMode: CacheModeOrInherit;
+  cacheTTL: CacheTTLOrInherit;
 }
 
 export function useAccessKeys() {
@@ -129,7 +201,14 @@ export function useAccessKeys() {
 export function useAddAccessKey() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (data: { name: string; key?: string; allowedUpstreams: string[] | null }) =>
+    mutationFn: (data: {
+      name: string;
+      key?: string;
+      allowedUpstreams: string[] | null;
+      routingMode?: RoutingMode;
+      cacheMode?: CacheModeOrInherit;
+      cacheTTL?: CacheTTLOrInherit;
+    }) =>
       apiFetch<AccessKeyRow>("/keys", { method: "POST", body: JSON.stringify(data) }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ["accessKeys"] }); },
   });
@@ -138,7 +217,14 @@ export function useAddAccessKey() {
 export function useUpdateAccessKey() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, ...patch }: { id: string; name?: string; allowedUpstreams?: string[] | null }) =>
+    mutationFn: ({ id, ...patch }: {
+      id: string;
+      name?: string;
+      allowedUpstreams?: string[] | null;
+      routingMode?: RoutingMode;
+      cacheMode?: CacheModeOrInherit;
+      cacheTTL?: CacheTTLOrInherit;
+    }) =>
       apiFetch(`/keys/${id}`, { method: "PATCH", body: JSON.stringify(patch) }),
     onSuccess: () => { void qc.invalidateQueries({ queryKey: ["accessKeys"] }); },
   });

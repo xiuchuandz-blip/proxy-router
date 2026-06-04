@@ -2,8 +2,9 @@ import { Router, type IRouter, type Request, type Response, type NextFunction } 
 import { Readable } from "stream";
 import { logger } from "../lib/logger";
 import {
-  getNextAccount, findAccessKey,
-  type Account, type AccessKey,
+  pickAccountForKey, reportAccountFailure, resolveCacheForKey, getEffectiveRoutingMode,
+  accountPoolSize, findAccessKey,
+  type Account, type AccessKey, type ResolvedCache,
 } from "../lib/state";
 import { injectCacheControl, buildCacheHeaders } from "../lib/cache";
 import { createStatsInterceptor } from "../lib/stats-interceptor";
@@ -26,19 +27,9 @@ function checkAccessKey(req: Request, res: Response, next: NextFunction) {
   next();
 }
 
-function pickAccount(_req: Request, res: Response, next: NextFunction) {
-  const matched = res.locals["accessKey"] as AccessKey | undefined;
-  const account = getNextAccount(matched?.allowedUpstreams ?? null);
-  if (!account) {
-    res.status(503).json({
-      error: Array.isArray(matched?.allowedUpstreams)
-        ? "No upstream account available for this key"
-        : "Proxy not configured: no accounts available",
-    });
-    return;
-  }
-  res.locals["account"] = account;
-  next();
+/** Upstream status codes that mark an account temporarily unavailable in failover mode. */
+function isFailoverStatus(status: number): boolean {
+  return status >= 500 || status === 429 || status === 401 || status === 403 || status === 402;
 }
 
 const HOP_BY_HOP = new Set([
@@ -85,56 +76,110 @@ function useXApiKeyAuth(account: Account, req: Request): boolean {
   return path === "/messages" || path === "/messages/count_tokens";
 }
 
-router.use("/v1", checkAccessKey, pickAccount, async (req: Request, res: Response) => {
-  const account = res.locals["account"] as Account;
+/** Build the upstream fetch headers + body for a given account. */
+function buildUpstreamRequest(
+  req: Request,
+  account: Account,
+  cache: ResolvedCache,
+): { headers: Record<string, string>; body: string | undefined } {
+  const headers: Record<string, string> = {};
+  for (const [k, v] of Object.entries(req.headers)) {
+    const lower = k.toLowerCase();
+    // content-encoding/content-length are dropped: the body is always re-serialized
+    // as plain JSON below, so the client's original values no longer apply.
+    if (!HOP_BY_HOP.has(lower) && !CLIENT_AUTH_HEADERS.has(lower)
+        && lower !== "content-encoding" && lower !== "content-length") {
+      headers[k] = Array.isArray(v) ? v.join(", ") : (v ?? "");
+    }
+  }
+  if (useXApiKeyAuth(account, req)) {
+    headers["x-api-key"] = account.key;
+    if (!headers["anthropic-version"]) headers["anthropic-version"] = "2023-06-01";
+  } else {
+    headers["authorization"] = `Bearer ${account.key}`;
+  }
+  if (account.userAgent) headers["user-agent"] = account.userAgent;
+  Object.assign(headers, buildCacheHeaders(headers, cache));
 
-  try {
-    const qs = req.url.includes("?") ? "?" + req.url.split("?").slice(1).join("?") : "";
-    const targetUrl = `${account.url}/v1${req.path}${qs}`;
+  let body: string | undefined;
+  if (req.method !== "GET" && req.method !== "HEAD" && req.body && Object.keys(req.body).length > 0) {
+    const processedBody = injectCacheControl(req.body, cache);
+    body = JSON.stringify(processedBody);
+    headers["content-type"] = "application/json";
+    headers["content-length"] = String(Buffer.byteLength(body));
+  }
+  return { headers, body };
+}
 
-    const normalizedPath = req.path.replace(/\/+$/, "") || "/";
-    if (req.method === "GET" && normalizedPath === "/models" && account.modelsMode === "static") {
+router.use("/v1", checkAccessKey, async (req: Request, res: Response) => {
+  const accessKey = res.locals["accessKey"] as AccessKey;
+  const cache = resolveCacheForKey(accessKey);
+  const failoverEnabled = getEffectiveRoutingMode(accessKey) === "failover";
+  const qs = req.url.includes("?") ? "?" + req.url.split("?").slice(1).join("?") : "";
+  const normalizedPath = req.path.replace(/\/+$/, "") || "/";
+  const isStreaming = !!req.body?.stream;
+  const isStaticModels = req.method === "GET" && normalizedPath === "/models";
+
+  // In failover mode, retry the next candidate account on failure within this same
+  // request. Other modes pick once. The pool size bounds the attempts either way.
+  const maxAttempts = failoverEnabled ? Math.max(1, accountPoolSize(accessKey)) : 1;
+  const tried = new Set<string>();
+  let lastError: unknown = null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    // Exclude already-tried accounts so failover advances even when every
+    // candidate is in cooldown (pickAccountForKey's last-resort fallback would
+    // otherwise keep returning the same first account).
+    const account = pickAccountForKey(accessKey, tried);
+    if (!account) {
+      // No (further) distinct candidate available.
+      break;
+    }
+    tried.add(account.id);
+
+    // Static models list is served locally, no upstream call (no failover needed).
+    if (isStaticModels && account.modelsMode === "static") {
       res.json(staticModelsResponse(account));
       return;
     }
 
-    const headers: Record<string, string> = {};
-    for (const [k, v] of Object.entries(req.headers)) {
-      const lower = k.toLowerCase();
-      // content-encoding/content-length are dropped: the body is always re-serialized
-      // as plain JSON below, so the client's original values no longer apply.
-      if (!HOP_BY_HOP.has(lower) && !CLIENT_AUTH_HEADERS.has(lower)
-          && lower !== "content-encoding" && lower !== "content-length") {
-        headers[k] = Array.isArray(v) ? v.join(", ") : (v ?? "");
+    const targetUrl = `${account.url}/v1${req.path}${qs}`;
+    const { headers, body } = buildUpstreamRequest(req, account, cache);
+
+    logger.info(
+      { method: req.method, target: targetUrl, account: account.label, attempt: attempt + 1 },
+      "Proxying request",
+    );
+
+    let upstreamRes: globalThis.Response;
+    try {
+      upstreamRes = await fetch(targetUrl, {
+        method: req.method,
+        headers,
+        body,
+        // @ts-ignore — Node 22+ fetch option
+        duplex: "half",
+      });
+    } catch (err) {
+      lastError = err;
+      logger.error({ err, account: account.label }, "Proxy fetch error");
+      if (failoverEnabled) {
+        reportAccountFailure(account.id);
+        continue; // try next account
       }
-    }
-    if (useXApiKeyAuth(account, req)) {
-      headers["x-api-key"] = account.key;
-      if (!headers["anthropic-version"]) headers["anthropic-version"] = "2023-06-01";
-    } else {
-      headers["authorization"] = `Bearer ${account.key}`;
-    }
-    if (account.userAgent) headers["user-agent"] = account.userAgent;
-    Object.assign(headers, buildCacheHeaders(headers));
-
-    let body: string | undefined;
-    const isStreaming = !!req.body?.stream;
-    if (req.method !== "GET" && req.method !== "HEAD" && req.body && Object.keys(req.body).length > 0) {
-      const processedBody = injectCacheControl(req.body);
-      body = JSON.stringify(processedBody);
-      headers["content-type"] = "application/json";
-      headers["content-length"] = String(Buffer.byteLength(body));
+      break;
     }
 
-    logger.info({ method: req.method, target: targetUrl, account: account.label }, "Proxying request");
-
-    const upstreamRes = await fetch(targetUrl, {
-      method: req.method,
-      headers,
-      body,
-      // @ts-ignore — Node 22+ fetch option
-      duplex: "half",
-    });
+    // In failover mode, a "bad" status means this account is unavailable — try the next.
+    if (failoverEnabled && isFailoverStatus(upstreamRes.status) && attempt < maxAttempts - 1) {
+      logger.warn(
+        { status: upstreamRes.status, account: account.label },
+        "Upstream returned failover status, trying next account",
+      );
+      reportAccountFailure(account.id);
+      lastError = new Error(`Upstream ${account.label} returned ${upstreamRes.status}`);
+      continue;
+    }
 
     res.status(upstreamRes.status);
     for (const [k, v] of upstreamRes.headers.entries()) {
@@ -154,10 +199,20 @@ router.use("/v1", checkAccessKey, pickAccount, async (req: Request, res: Respons
     } else {
       res.end();
     }
-  } catch (err) {
-    logger.error({ err }, "Proxy fetch error");
-    if (!res.headersSent) {
-      res.status(502).json({ error: "Bad gateway" });
+    return; // success — done
+  }
+
+  // Exhausted all candidates (or none available).
+  if (!res.headersSent) {
+    if (tried.size === 0) {
+      res.status(503).json({
+        error: Array.isArray(accessKey?.allowedUpstreams)
+          ? "No upstream account available for this key"
+          : "Proxy not configured: no accounts available",
+      });
+    } else {
+      logger.error({ tried: tried.size, err: lastError }, "All upstream candidates failed");
+      res.status(502).json({ error: "Bad gateway: all upstream accounts failed" });
     }
   }
 });

@@ -244,7 +244,7 @@ export default function SettingsPage() {
 
   return (
     <div className="space-y-4">
-      <Section title="调用策略" desc="控制请求如何分配到上游账号">
+      <Section title="默认调用策略" desc="密钥未单独覆盖时生效 · 可在「密钥」页为每个密钥单独设置">
         <div className="space-y-2">
           {routingOptions.map((opt) => {
             const active = form.routingStrategy === opt.value;
@@ -280,7 +280,7 @@ export default function SettingsPage() {
 
       <BackupSection />
 
-      <Section title="缓存控制" desc="Anthropic Prompt Caching 注入策略">
+      <Section title="默认缓存控制" desc="Anthropic Prompt Caching 注入策略 · 密钥未单独覆盖时生效">
         <div className="space-y-4">
           <div>
             <label className="text-xs font-semibold text-slate-600 mb-2 flex items-center gap-1.5">

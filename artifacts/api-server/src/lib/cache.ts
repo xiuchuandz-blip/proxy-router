@@ -1,4 +1,4 @@
-import { getSettings, type CacheMode, type CacheTTL } from "./state";
+import { type CacheMode, type CacheTTL, type ResolvedCache } from "./state";
 
 function buildCacheControl(ttl: CacheTTL): Record<string, string> {
   return ttl === "1h" ? { type: "ephemeral", ttl: "1h" } : { type: "ephemeral" };
@@ -31,8 +31,8 @@ function cacheLastMessageByRole(messages: unknown[], role: string, cc: Record<st
   return next;
 }
 
-export function injectCacheControl(body: unknown): unknown {
-  const { cacheMode, cacheTTL } = getSettings();
+export function injectCacheControl(body: unknown, resolved: ResolvedCache): unknown {
+  const { cacheMode, cacheTTL } = resolved;
   if (cacheMode === "none") return body;
   if (!body || typeof body !== "object") return body;
 
@@ -55,8 +55,11 @@ export function injectCacheControl(body: unknown): unknown {
   return result;
 }
 
-export function buildCacheHeaders(reqHeaders: Record<string, string>): Record<string, string> {
-  const { cacheMode, cacheTTL } = getSettings();
+export function buildCacheHeaders(
+  reqHeaders: Record<string, string>,
+  resolved: ResolvedCache,
+): Record<string, string> {
+  const { cacheMode, cacheTTL } = resolved;
   const extra: Record<string, string> = {};
 
   if (reqHeaders["anthropic-beta"]) {
