@@ -1,0 +1,14 @@
+.git
+.github
+node_modules
+**/node_modules
+.pnpm-store
+dist
+**/dist
+out-tsc
+tmp
+*.log
+.env
+.vscode/
+.idea/
+.DS_Store
