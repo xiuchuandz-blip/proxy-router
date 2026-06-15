@@ -11,6 +11,108 @@ import { createStatsInterceptor } from "../lib/stats-interceptor";
 
 const router: IRouter = Router();
 
+/**
+ * Aggregate OpenAI-format SSE stream into a single ChatCompletion JSON response.
+ * Used when we force stream:true upstream to avoid upstream nginx 504 on long
+ * non-streaming requests, then reassemble the result for the non-streaming client.
+ */
+async function aggregateSSEResponse(
+  body: ReadableStream<Uint8Array>,
+): Promise<Record<string, unknown>> {
+  const reader = body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  let id = "";
+  let model = "";
+  const contentParts: string[] = [];
+  const reasoningParts: string[] = [];
+  const toolCalls = new Map<number, { id?: string; type: string; function: { name: string; arguments: string } }>();
+  let finishReason = "stop";
+  let usage: Record<string, number> | null = null;
+
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const lines = buffer.split("\n");
+    buffer = lines.pop() ?? "";
+
+    for (const line of lines) {
+      const trimmed = line.trim();
+      if (!trimmed.startsWith("data:")) continue;
+      const dataStr = trimmed.slice(5).trim();
+      if (dataStr === "[DONE]") continue;
+
+      try {
+        const data = JSON.parse(dataStr) as Record<string, unknown>;
+        if (data["id"]) id = data["id"] as string;
+        if (data["model"]) model = data["model"] as string;
+
+        const u = data["usage"] as Record<string, number> | undefined;
+        if (u && (!data["choices"] || (data["choices"] as unknown[]).length === 0)) {
+          usage = u;
+          continue;
+        }
+
+        const choices = data["choices"] as Array<Record<string, unknown>> | undefined;
+        if (!choices?.length) continue;
+        const choice = choices[0];
+        const delta = (choice["delta"] ?? {}) as Record<string, unknown>;
+
+        if (choice["finish_reason"]) finishReason = choice["finish_reason"] as string;
+        if (choice["usage"]) usage = choice["usage"] as Record<string, number>;
+
+        if (delta["content"]) contentParts.push(delta["content"] as string);
+        if (delta["reasoning_content"]) reasoningParts.push(delta["reasoning_content"] as string);
+
+        if (delta["tool_calls"]) {
+          for (const tc of delta["tool_calls"] as Array<Record<string, unknown>>) {
+            const idx = tc["index"] as number;
+            if (!toolCalls.has(idx)) {
+              toolCalls.set(idx, { type: "function", function: { name: "", arguments: "" } });
+            }
+            const existing = toolCalls.get(idx)!;
+            if (tc["id"]) existing.id = tc["id"] as string;
+            const fn = tc["function"] as Record<string, string> | undefined;
+            if (fn?.["name"]) existing.function.name = fn["name"];
+            if (fn?.["arguments"]) existing.function.arguments += fn["arguments"];
+          }
+        }
+      } catch { /* skip unparseable */ }
+    }
+  }
+
+  const message: Record<string, unknown> = { role: "assistant" };
+  const content = contentParts.join("") || null;
+  if (content !== null) message["content"] = content;
+  else message["content"] = null;
+  const reasoning = reasoningParts.join("") || null;
+  if (reasoning !== null) message["reasoning_content"] = reasoning;
+
+  if (toolCalls.size > 0) {
+    message["tool_calls"] = [...toolCalls.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([, v]) => {
+        if (!v.id) v.id = `call_${crypto.randomUUID().replace(/-/g, "").slice(0, 24)}`;
+        return v;
+      });
+    finishReason = "tool_calls";
+  }
+
+  const response: Record<string, unknown> = {
+    id: id || `chatcmpl-${crypto.randomUUID().replace(/-/g, "")}`,
+    object: "chat.completion",
+    created: Math.floor(Date.now() / 1000),
+    model,
+    choices: [{ index: 0, message, finish_reason: finishReason }],
+  };
+  if (usage) response["usage"] = usage;
+
+  return response;
+}
+
 function checkAccessKey(req: Request, res: Response, next: NextFunction) {
   const auth = req.headers["authorization"] ?? "";
   const token = (Array.isArray(auth) ? auth[0] ?? "" : auth);
@@ -117,6 +219,13 @@ router.use("/v1", checkAccessKey, async (req: Request, res: Response) => {
   const failoverEnabled = getEffectiveRoutingMode(accessKey) === "failover";
   const qs = req.url.includes("?") ? "?" + req.url.split("?").slice(1).join("?") : "";
   const normalizedPath = req.path.replace(/\/+$/, "") || "/";
+  const isChatCompletions = req.method === "POST" && normalizedPath === "/chat/completions";
+  const originalStream = !!req.body?.stream;
+  const forceStream = isChatCompletions && !originalStream;
+  if (forceStream && req.body) {
+    req.body.stream = true;
+    req.body.stream_options = { include_usage: true };
+  }
   const isStreaming = !!req.body?.stream;
   const isStaticModels = req.method === "GET" && normalizedPath === "/models";
 
@@ -194,7 +303,23 @@ router.use("/v1", checkAccessKey, async (req: Request, res: Response) => {
     }
     res.setHeader("server", "nginx");
 
-    if (upstreamRes.body) {
+    if (upstreamRes.body && forceStream) {
+      try {
+        const aggregated = await aggregateSSEResponse(upstreamRes.body);
+        const jsonStr = JSON.stringify(aggregated);
+        const interceptor = createStatsInterceptor(account.id, false);
+        interceptor.write(jsonStr);
+        interceptor.end();
+        res.removeHeader("content-type");
+        res.setHeader("content-type", "application/json");
+        res.send(jsonStr);
+      } catch (err) {
+        logger.error({ err, account: account.label }, "SSE aggregation failed");
+        if (!res.headersSent) {
+          res.status(502).json({ error: "Failed to aggregate upstream streaming response" });
+        }
+      }
+    } else if (upstreamRes.body) {
       const interceptor = createStatsInterceptor(account.id, isStreaming);
       Readable.fromWeb(upstreamRes.body as import("stream/web").ReadableStream<Uint8Array>)
         .pipe(interceptor)
