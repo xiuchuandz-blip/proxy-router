@@ -7,7 +7,7 @@ import {
   type Account, type AccessKey, type ResolvedCache,
 } from "../lib/state";
 import { injectCacheControl, buildCacheHeaders } from "../lib/cache";
-import { createStatsInterceptor } from "../lib/stats-interceptor";
+import { createStatsInterceptor, extractFromJson } from "../lib/stats-interceptor";
 
 const router: IRouter = Router();
 
@@ -307,9 +307,10 @@ router.use("/v1", checkAccessKey, async (req: Request, res: Response) => {
       try {
         const aggregated = await aggregateSSEResponse(upstreamRes.body);
         const jsonStr = JSON.stringify(aggregated);
-        const interceptor = createStatsInterceptor(account.id, false);
-        interceptor.write(jsonStr);
-        interceptor.end();
+        // Record stats directly: a Transform's flush() only fires when its
+        // output is consumed, but here we send jsonStr straight to res, so the
+        // interceptor stream would never flush. Call the extractor inline.
+        extractFromJson(jsonStr, account.id);
         res.removeHeader("content-type");
         res.setHeader("content-type", "application/json");
         res.send(jsonStr);

@@ -1,7 +1,7 @@
 import { Transform } from "stream";
 import { recordStats } from "./state";
 
-function extractFromJson(text: string, url: string): void {
+export function extractFromJson(text: string, url: string): void {
   try {
     const obj = JSON.parse(text) as Record<string, unknown>;
     const u = obj["usage"] as Record<string, number> | undefined;
