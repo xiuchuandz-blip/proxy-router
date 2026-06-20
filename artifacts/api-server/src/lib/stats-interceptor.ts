@@ -5,7 +5,14 @@ export function extractFromJson(text: string, url: string): void {
   try {
     const obj = JSON.parse(text) as Record<string, unknown>;
     const u = obj["usage"] as Record<string, number> | undefined;
-    if (!u) return;
+    if (!u) {
+      // No usage field — e.g. an aggregated non-stream response whose upstream
+      // ignored stream_options.include_usage. Still count the request so the
+      // stats panel reflects traffic; mirrors extractFromSSE, which always
+      // records requests:1. Token counts stay 0 until the upstream returns usage.
+      recordStats(url, { requests: 1 });
+      return;
+    }
     recordStats(url, {
       requests: 1,
       inputTokens: u["input_tokens"] ?? u["prompt_tokens"] ?? 0,

@@ -306,6 +306,16 @@ router.use("/v1", checkAccessKey, async (req: Request, res: Response) => {
     if (upstreamRes.body && forceStream) {
       try {
         const aggregated = await aggregateSSEResponse(upstreamRes.body);
+        if (!aggregated["usage"]) {
+          // The upstream returned a stream with no usage chunk despite our
+          // stream_options.include_usage. Token stats will be 0 for this
+          // request (only the request count is recorded). Logged so the
+          // upstream's behaviour is visible without a test request.
+          logger.warn(
+            { account: account.label, finishReason: (aggregated["choices"] as Array<Record<string, unknown>>)?.[0]?.["finish_reason"] },
+            "Aggregated non-stream response has no usage — upstream ignored include_usage",
+          );
+        }
         const jsonStr = JSON.stringify(aggregated);
         // Record stats directly: a Transform's flush() only fires when its
         // output is consumed, but here we send jsonStr straight to res, so the
