@@ -50,9 +50,14 @@ async function aggregateSSEResponse(
         if (data["id"]) id = data["id"] as string;
         if (data["model"]) model = data["model"] as string;
 
+        // Capture top-level usage whenever it appears (latest non-empty wins).
+        // OpenAI w/ include_usage sends it in a dedicated trailing chunk with
+        // empty choices, but many OpenAI-compatible upstreams (DeepSeek, Qwen,
+        // various relays) attach it to the final content chunk that still has a
+        // non-empty choices array — keying off empty-choices alone dropped it.
         const u = data["usage"] as Record<string, number> | undefined;
+        if (u && Object.keys(u).length > 0) usage = u;
         if (u && (!data["choices"] || (data["choices"] as unknown[]).length === 0)) {
-          usage = u;
           continue;
         }
 
