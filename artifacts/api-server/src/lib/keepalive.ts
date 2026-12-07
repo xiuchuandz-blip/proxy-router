@@ -2,6 +2,7 @@ import { logger } from "./logger";
 import { getAccounts, type Account } from "./state";
 
 const INTERVAL_MS = 3 * 60 * 1000;
+let timer: ReturnType<typeof setInterval> | null = null;
 
 async function pingAccount(account: Account): Promise<void> {
   if (account.modelsMode === "static") {
@@ -41,9 +42,18 @@ export function startKeepalive(): void {
 
   logger.info({ count: accounts.length, intervalMs: INTERVAL_MS }, "Keepalive started");
 
-  setInterval(() => {
+  if (timer) clearInterval(timer);
+  timer = setInterval(() => {
     for (const account of getAccounts()) {
       void pingAccount(account);
     }
   }, INTERVAL_MS);
+}
+
+export function stopKeepalive(): void {
+  if (timer) {
+    clearInterval(timer);
+    timer = null;
+    logger.info("Keepalive stopped");
+  }
 }
